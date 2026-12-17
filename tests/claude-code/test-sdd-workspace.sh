@@ -1792,6 +1792,32 @@ PLAN
         echo "    rc: $ex_rc out: $ex_out want: $sib_b"
     fi
 
+    # --existing never prints a path reached through a symlink: a symlinked
+    # .superpowers, .superpowers/sdd, or claimed workspace is refused (exit 2,
+    # one stderr line, empty stdout).
+    local sl_name sl_repo sl_real
+    for sl_name in superpowers sdd workspace; do
+        sl_repo="$TEST_ROOT/ex-link-$sl_name"
+        sl_real="$TEST_ROOT/ex-link-$sl_name-real"
+        git init -q -b main "$sl_repo"
+        printf '# P\n\n## Task 1: P\n\nP.\n' > "$sl_repo/plan.md"
+        (cd "$sl_repo" && git add plan.md && git "${git_id[@]}" commit -qm init)
+        "$SDD_SCRIPTS/sdd-workspace" -C "$sl_repo" plan.md >/dev/null
+        case "$sl_name" in
+            superpowers) mv "$sl_repo/.superpowers" "$sl_real"; ln -s "$sl_real" "$sl_repo/.superpowers" ;;
+            sdd) mv "$sl_repo/.superpowers/sdd" "$sl_real"; ln -s "$sl_real" "$sl_repo/.superpowers/sdd" ;;
+            workspace) mv "$sl_repo/.superpowers/sdd/plan" "$sl_real"; ln -s "$sl_real" "$sl_repo/.superpowers/sdd/plan" ;;
+        esac
+        ex_rc=0
+        ex_out="$("$SDD_SCRIPTS/sdd-workspace" -C "$sl_repo" --existing plan.md 2>"$TEST_ROOT/ex-link.err")" || ex_rc=$?
+        if [[ "$ex_rc" -eq 2 && -z "$ex_out" && "$(wc -l < "$TEST_ROOT/ex-link.err")" -eq 1 ]]; then
+            pass "existing_symlink_refused ($sl_name): never prints a path reached through a symlink"
+        else
+            fail "existing_symlink_refused ($sl_name): never prints a path reached through a symlink"
+            echo "    rc: $ex_rc out: $ex_out err: $(cat "$TEST_ROOT/ex-link.err")"
+        fi
+    done
+
     echo ""
     if [[ "$FAILURES" -ne 0 ]]; then
         echo "FAILED: $FAILURES assertion(s)."

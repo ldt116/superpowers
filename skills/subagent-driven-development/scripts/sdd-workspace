@@ -40,7 +40,9 @@
 # cannot allowlist because DIR differs on every run (#1799).
 #
 # --existing is a lookup only: it prints the workspace already claimed for
-# PLAN_FILE (exit 0) or prints nothing and exits 1 when none is. It never
+# PLAN_FILE (exit 0) or prints nothing and exits 1 when none is. It prints the
+# physical path and refuses (exit 2) when .superpowers, its sdd directory, or
+# the claimed workspace is a symlink. It never
 # creates a directory, a marker, or .superpowers, so a caller can ask once per
 # checkout whether a plan has artifacts there.
 #
@@ -85,8 +87,11 @@ root=$(CDPATH='' cd -- "$toplevel" && pwd -P)
 # Normal mode asks scratch-dir, in two steps so a refusal stops the script
 # instead of leaving $scratch empty and base="/sdd".
 if $existing; then
+  [ -e "$root/.superpowers" ] || [ -L "$root/.superpowers" ] || exit 1
+  [ ! -L "$root/.superpowers" ] || { echo "sdd-workspace: $root/.superpowers is a symlink" >&2; exit 2; }
   [ -d "$root/.superpowers" ] || exit 1
   base="$root/.superpowers/sdd"
+  [ ! -L "$base" ] || { echo "sdd-workspace: $base is a symlink" >&2; exit 2; }
 else
   scratch=$("${BASH:-bash}" "$here/../../using-superpowers/scripts/scratch-dir" -C "$root")
   base="$scratch/sdd"
@@ -160,8 +165,8 @@ umask 077
 # Only the printed path changes; the plan-path markers above keep pwd -P's
 # spelling, so existing workspaces still match their plans.
 print_dir() {
-  CDPATH='' cd -- "$1"
-  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$PWD"; else pwd; fi
+  CDPATH='' cd -P -- "$1"
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m "$PWD"; else pwd -P; fi
 }
 
 find_claimed() {
@@ -186,6 +191,8 @@ find_claimed() {
 
 if $existing; then
   [ -d "$base" ] && dir=$(find_claimed) || exit 1
+  # The printed path must be the physical one: a symlinked workspace is refused.
+  [ ! -L "$dir" ] || { echo "sdd-workspace: $dir is a symlink" >&2; exit 2; }
   print_dir "$dir"
   exit 0
 fi
