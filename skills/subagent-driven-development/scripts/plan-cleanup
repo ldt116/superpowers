@@ -56,7 +56,7 @@ usage="usage: plan-cleanup [-C DIR] [--yes] PLAN_FILE"
 yes=false
 if [ "${1:-}" = "-C" ]; then
   [ -d "${2:-}" ] || die "bad -C directory: ${2:-}"
-  CDPATH='' cd -- "$2"
+  CDPATH='' cd -- "$2" 2>/dev/null || die "cannot enter -C directory: $2"
   shift 2
 fi
 if [ "${1:-}" = "--yes" ]; then

@@ -556,6 +556,31 @@ deleted: $WS"
     expect_orphan "$name" "$SPEC"
 }
 
+test_unenterable_c_dir_refused() {
+    local name=unenterable_c_dir_refused
+    if [[ "$(id -u)" -eq 0 ]]; then
+        echo "  [SKIP] $name: root can enter a mode-000 directory"
+        return 0
+    fi
+    new_repo "$name"
+    standard_plan
+    mkdir "$CASE_DIR/locked"
+    chmod 000 "$CASE_DIR/locked"
+    run_pc -C "$CASE_DIR/locked" "$PLAN"
+    chmod 755 "$CASE_DIR/locked"
+    expect_rc "$name" 2
+    if [[ "$(wc -l < "$ERR")" -eq 1 ]] && grep -q '^plan-cleanup: ' "$ERR"; then
+        pass "$name: one-line plan-cleanup reason on stderr"
+    else
+        fail "$name: one-line plan-cleanup reason on stderr (got: $(head -c 300 "$ERR"))"
+    fi
+    if [[ -s "$OUT" ]]; then
+        fail "$name: prints nothing on stdout"
+    else
+        pass "$name: prints nothing on stdout"
+    fi
+}
+
 main() {
     echo "=== Test: plan-cleanup ==="
     TEST_ROOT="$(cd "$(mktemp -d)" && pwd -P)"
@@ -585,6 +610,7 @@ main() {
     test_tracked_spec_refused
     test_shared_spec_alias_kept
     test_hidden_plan_shares_spec
+    test_unenterable_c_dir_refused
 
     echo ""
     if [[ "$FAILURES" -eq 0 ]]; then
