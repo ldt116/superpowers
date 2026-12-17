@@ -192,6 +192,8 @@ This will permanently delete:
 - Branch <name>
 - All commits: <commit-list>
 - Worktree at <path>
+- When a plan is known — never committed, so unrecoverable: its plan
+  file <plan-file>, its spec, and its SDD workspace
 
 Type 'discard' to confirm.
 ```
@@ -213,11 +215,12 @@ git branch -D <feature-branch>
 ### Clear the finished plan's artifacts
 
 For Option 1 and confirmed discards, when this session executed a plan:
-from the main repo root, run the helper by its absolute path, with the
-plan file's absolute path:
+from the main repo root, run
+`../subagent-driven-development/scripts/plan-cleanup` by its absolute path,
+with the plan file's absolute path:
 
 ```bash
-bash <skills-dir>/subagent-driven-development/scripts/plan-cleanup --yes <PLAN_FILE>
+bash <absolute path to ../subagent-driven-development/scripts/plan-cleanup> --yes <PLAN_FILE>
 ```
 
 It deletes only that plan's own artifacts — the plan file, its spec when no

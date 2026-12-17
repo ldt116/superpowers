@@ -17,7 +17,8 @@ Write implementation plans for an engineer who has not seen this codebase or thi
 only: inside the repo, ignored by git (never committed, never posted to a
 tracker). `<scratch>` is what `../using-superpowers/scripts/scratch-dir`
 prints (`<repo>/.superpowers`), run by its absolute path from the working
-tree you're executing in.
+tree you're executing in. Otherwise (no repo, or `scratch-dir` refuses),
+pick a sensible place and say where.
 - (User preferences for plan location override this default)
 
 ## Scope Check
