@@ -154,15 +154,14 @@ and the new one resumes from the same ledger.
 - Each plan owns a workspace: at skill start, run
   `bash ../subagent-driven-development/scripts/sdd-workspace PLAN_FILE` by
   its absolute path, from the working tree you're executing in — it prints
-  the plan's scratch directory
-  (`/tmp/superpowers-<uid>/<project-id>/sdd/<plan-basename>/`), home to
+  the plan's workspace
+  (`<repo-root>/.superpowers/sdd/<plan-basename>/`), home to
   every artifact for THIS plan: ledger, briefs, review packages. Another
   plan's directory is never yours to read or write.
-- The workspace lives outside the repository, under /tmp: it never
-  dirties `git status`, never lands in a commit, and survives
-  `git clean -fdx`. But /tmp is ephemeral — if the workspace is lost,
-  recover the completed tasks from `git log`. Rulings and deferred minors
-  are not in git: they are lost.
+- The workspace is git-ignored, and finishing deletes it with the plan.
+  `git clean -fdx` will destroy it; if that happens, recover the completed
+  tasks from `git log`. Rulings and deferred minors are not in git: they
+  are lost.
 - Check for this plan's ledger at `<workspace>/progress.md`. If its first
   line names your plan file, tasks with a `Task <N>: complete` line are
   DONE — do not redo them; resume at the first task without one. Their

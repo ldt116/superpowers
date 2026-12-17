@@ -115,10 +115,12 @@ a ledger file, not only in todos.
 
 - Each plan owns a workspace: at skill start, run this skill's
   `bash scripts/sdd-workspace PLAN_FILE` by its absolute path, from the
-  working tree you're executing in — it prints the plan's scratch
-  directory (under `/tmp/superpowers-<uid>/<project-id>/sdd/`), home to
-  every artifact for THIS plan: ledger, briefs, reports, review packages.
-  Another plan's directory is never yours to read or write.
+  working tree you're executing in — it prints
+  `<repo-root>/.superpowers/sdd/<plan-basename>/`, home to every artifact
+  for THIS plan: ledger, briefs, reports, review packages. Another plan's
+  directory is never yours to read or write. Git-ignored; finishing
+  deletes it with the plan. `git clean -fdx` destroys it: recover
+  completed tasks from `git log`; rulings and minors are lost.
 - Workspace artifacts are machine-internal: they exist for this run's
   subagents, and nobody reads them after the run. Never post them anywhere.
 - Check for this plan's ledger at `<workspace>/progress.md`. If one exists,

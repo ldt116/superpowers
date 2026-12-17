@@ -14,9 +14,10 @@ Write implementation plans for an engineer who has not seen this codebase or thi
 **Context:** If working in an isolated worktree, it should have been created via the `superpowers:using-git-worktrees` skill at execution time.
 
 **Save plans to:** `<scratch>/plans/YYYY-MM-DD-<feature-name>.md` — a file
-only: never inside the repo, never posted to a tracker. `<scratch>` is what
-`../using-superpowers/scripts/scratch-dir` prints, run by its absolute path
-from the working tree you're executing in.
+only: inside the repo, ignored by git (never committed, never posted to a
+tracker). `<scratch>` is what `../using-superpowers/scripts/scratch-dir`
+prints (`<repo>/.superpowers`), run by its absolute path from the working
+tree you're executing in.
 - (User preferences for plan location override this default)
 
 ## Scope Check

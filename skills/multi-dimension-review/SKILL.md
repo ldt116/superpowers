@@ -50,7 +50,7 @@ cp CLAUDE.md "$WS/root-CLAUDE.md" 2>/dev/null || true
 ```
 
 Run `scratch-dir` by its absolute path, from the working tree you're
-executing in — the same scratch location every other skill uses.
+executing in — the same `<repo>/.superpowers` every other skill uses.
 
 ### 3. Dispatch six dimension reviewers — one message, six subagents
 
@@ -96,6 +96,6 @@ no fix dispatches.
 
 ## Artifacts
 
-Everything lives under `/tmp/superpowers-<uid>/<project-id>/reviews/<label>/`:
+Everything lives under `<repo>/.superpowers/reviews/<label>/`:
 package files, six `findings-<dim>.md`, `report.md`. Machine-internal —
 never committed, never posted.
