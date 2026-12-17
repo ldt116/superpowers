@@ -60,10 +60,20 @@ If it prints anything, the worktree cannot be cleaned up until your human
 partner decides what happens to those files (see Step 6). Tests and the
 chosen integration can still go ahead.
 
-Superpowers' own plan workspaces and brainstorm sessions live outside the
-repository, under `/tmp/superpowers-<uid>/`: `git status` never lists them
-and Step 6's `git worktree remove` never deletes them, so they need no
-check here.
+Superpowers' own artifacts (plans, specs, SDD workspaces, brainstorm
+sessions, reviews) live in the worktree's `.superpowers/`, which ignores
+itself: `git status` omits them and Step 6's `git worktree remove` deletes
+them without refusing.
+
+From the top of the worktree, check for surviving artifacts there too:
+
+```bash
+find .superpowers/plans .superpowers/specs .superpowers/sdd .superpowers/brainstorm .superpowers/reviews -mindepth 1 -maxdepth 1 ! -name '.last-*' 2>/dev/null || true
+```
+
+Each printed entry counts alongside the `git status` listing above and
+stops cleanup like an untracked file until your human partner decides (see
+Step 6).
 
 This determines which menu to show and how cleanup works:
 
@@ -138,8 +148,9 @@ If tests fail on the merged result: stop, leave the worktree and branch in
 place, and investigate — nothing has been pushed, so the merge is local
 and recoverable.
 
-Once the merged result is green: clean up the worktree (Step 6), then
-delete the branch:
+Once the merged result is green: clear the finished plan's artifacts (see
+"Clear the finished plan's artifacts" below), clean up the worktree
+(Step 6), then delete the branch:
 
 ```bash
 git branch -d <feature-branch>
@@ -164,10 +175,12 @@ findings, copy those lines into the PR description under
 outlives the session.
 
 Keep the worktree — your human partner iterates on PR feedback there.
+Run no artifact cleanup: say the plan's artifacts are kept.
 
 ### Option 3: Keep As-Is
 
-Report: "Keeping branch <name>. Worktree preserved at <path>."
+Report: "Keeping branch <name>. Worktree preserved at <path>." Run no
+artifact cleanup: say the plan's artifacts are kept.
 
 ### If your human partner asks to discard the work
 
@@ -190,11 +203,29 @@ MAIN_ROOT=$(git -C "$(git rev-parse --git-common-dir)/.." rev-parse --show-tople
 cd "$MAIN_ROOT"
 ```
 
-Then clean up the worktree (Step 6) and force-delete the branch:
+Then clear the finished plan's artifacts (below), clean up the worktree
+(Step 6), and force-delete the branch:
 
 ```bash
 git branch -D <feature-branch>
 ```
+
+### Clear the finished plan's artifacts
+
+For Option 1 and confirmed discards, when this session executed a plan:
+from the main repo root, run the helper by its absolute path, with the
+plan file's absolute path:
+
+```bash
+bash <skills-dir>/subagent-driven-development/scripts/plan-cleanup --yes <PLAN_FILE>
+```
+
+It deletes only that plan's own artifacts — the plan file, its spec when no
+other plan names it, and its SDD workspaces — and checks ownership first.
+Report its `deleted:` lines, and give its `orphan:` lines to your human
+partner as "yours to decide": the helper never deletes them. If it exits
+non-zero, report its message, then stop: leave the artifacts and the
+worktree as they are. With no plan known, skip this and say so.
 
 ## Step 6: Cleanup Workspace
 
@@ -209,9 +240,9 @@ Step 2, from before that directory change.
 **If `WORKTREE_PATH` is under `.worktrees/` or `worktrees/`, or under the worktree directory your instructions declare:** Superpowers
 created this worktree — we own cleanup:
 
-Run the block below only when the Step 2 check, re-run against
-`"$WORKTREE_PATH"` (`git -C "$WORKTREE_PATH" status --porcelain -uall`),
-prints nothing:
+Run the block below only when both Step 2 checks, re-run against
+`"$WORKTREE_PATH"` (`git -C "$WORKTREE_PATH" status --porcelain -uall` and
+the `find` fence run from `"$WORKTREE_PATH"`), print nothing:
 
 ```bash
 git worktree remove "$WORKTREE_PATH"
@@ -219,8 +250,10 @@ git worktree prune  # Self-healing: clean up any stale registrations
 ```
 
 **If removal is refused** (`contains modified or untracked files`), or
-Step 2 listed files: the worktree holds files that exist nowhere else —
-uncommitted plans, notes, or scratch work. Stop cleanup here. Leave the
+Step 2 listed files or artifacts: the worktree holds files that exist
+nowhere else — uncommitted plans, notes, or scratch work. `.superpowers/`
+content is never committed or force-added; options a and b apply to the
+other files only. Stop cleanup here. Leave the
 worktree, its files, and its branch exactly as they are, and ask:
 
 ```
@@ -242,7 +275,7 @@ Act only on the choice they pick. No answer means (d), leave the
 worktree. Never pick (c), delete, for them, and never describe deleted
 files as recoverable.
 
-Once the Step 2 check prints nothing, remove the worktree.
+Once both Step 2 checks print nothing, remove the worktree.
 
 **Otherwise:** The host environment owns this workspace — leave it in
 place. If your platform provides a workspace-exit tool, use it.
