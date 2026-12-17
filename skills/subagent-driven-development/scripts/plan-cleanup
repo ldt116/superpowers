@@ -14,17 +14,19 @@
 # Checkouts are the existing paths in `git worktree list`. A checkout's
 # .superpowers counts only when it is a real directory, not a symlink. All
 # comparisons use physical paths, so a relative, `..`, or symlinked spelling
-# of the plan names the same files in the dry run and with --yes.
+# of the plan names the same files in the dry run and with --yes. A plan,
+# spec, or workspace path containing a newline is refused (exit 2).
 #
 # - Plan: a regular, non-symlink file directly inside some checkout's
 #   .superpowers/plans (itself not a symlink), and untracked. Else exit 2.
 # - Spec: the first `**Spec:**` line's first backtick-quoted token, else its
 #   first whitespace token; relative paths resolve against the plan's
-#   checkout root. Deleted only when it is a regular, non-symlink, untracked
-#   file directly inside some checkout's .superpowers/specs (not a symlink)
-#   and no other plan in any checkout's .superpowers/plans names the same
-#   physical file. Otherwise it is skipped (and listed as an orphan if it
-#   sits in specs/).
+#   checkout root. A candidate is a regular, non-symlink file directly
+#   inside some checkout's .superpowers/specs (not a symlink); a tracked
+#   candidate is exit 2. It is deleted unless another plan (hidden ones
+#   included) in any checkout's .superpowers/plans names the same physical
+#   file, symlink aliases followed. Otherwise it is skipped (and listed as
+#   an orphan if it sits in specs/).
 # - Workspaces: per checkout, `sdd-workspace --existing` finds the claimed
 #   one (exit 1: none there). Its physical parent must be that checkout's
 #   .superpowers/sdd, neither may be a symlink, and git must track nothing
@@ -43,6 +45,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+nl=$'\n'
 
 die() {
   echo "plan-cleanup: $1" >&2
@@ -68,10 +71,14 @@ plan_arg=$1
 
 # phys_file PATH: print the physical spelling of PATH's directory joined with
 # PATH's last component (which is not itself resolved, so a symlinked file
-# stays visible as one). Fails when the directory does not exist.
+# stays visible as one). Fails (1) when the directory does not exist, and
+# (3) when PATH or its physical spelling contains a newline: command
+# substitution strips trailing newlines, so `p.md<LF>` would silently turn
+# into a sibling `p.md`.
 phys_file() {
   local p=$1 d b
   case "$p" in
+    *"$nl"*) return 3 ;;
     */) return 1 ;;
   esac
   d=$(dirname -- "$p")
@@ -83,7 +90,12 @@ phys_file() {
     /*) ;;
     *) d="./$d" ;;
   esac
-  d=$(CDPATH='' cd -- "$d" 2>/dev/null && pwd -P) || return 1
+  # The trailing x keeps $() from stripping newlines that end the path.
+  d=$(CDPATH='' cd -- "$d" 2>/dev/null && pwd -P && printf x) || return 1
+  d=${d%"$nl"x}
+  case "$d" in
+    *"$nl"*) return 3 ;;
+  esac
   [ "$d" = "/" ] && d=""
   printf '%s/%s\n' "$d" "$b"
 }
@@ -106,7 +118,8 @@ sp_ok=()      # "true" when that checkout's .superpowers is a real directory
 add_checkout() {
   local phys c
   [ -d "$1" ] || return 0
-  phys=$(CDPATH='' cd -- "$1" && pwd -P) || return 0
+  phys=$(CDPATH='' cd -- "$1" && pwd -P && printf x) || return 0
+  phys=${phys%"$nl"x}
   for c in "${checkouts[@]+"${checkouts[@]}"}"; do
     [ "$c" = "$phys" ] && return 0
   done
@@ -148,7 +161,10 @@ checkout_of_subdir() {
 
 # --- Phase 1: verify ----------------------------------------------------------
 # The plan.
-plan_abs=$(phys_file "$plan_arg") || die "no such plan file: $plan_arg"
+plan_rc=0
+plan_abs=$(phys_file "$plan_arg") || plan_rc=$?
+[ "$plan_rc" -ne 3 ] || die "refusing a plan path that contains a newline"
+[ "$plan_rc" -eq 0 ] || die "no such plan file: $plan_arg"
 [ ! -L "$plan_abs" ] || die "$plan_abs is a symlink"
 [ -f "$plan_abs" ] || die "no such plan file: $plan_abs"
 plan_co_i=$(checkout_of_subdir "$(dirname -- "$plan_abs")" plans) \
@@ -184,42 +200,78 @@ spec_of() {
   phys_file "$tok"
 }
 
-# The spec: skipped (not an error) unless every ownership check holds.
+# phys_target PATH: phys_file, with a symlinked last component followed to
+# the file it names, so a symlink alias and its target compare equal.
+phys_target() {
+  local x t n=0
+  x=$(phys_file "$1") || return 1
+  while [ -L "$x" ]; do
+    n=$((n + 1))
+    [ "$n" -le 40 ] || return 1
+    t=$(readlink -- "$x") || return 1
+    case "$t" in
+      /*) ;;
+      *) t="$(dirname -- "$x")/$t" ;;
+    esac
+    x=$(phys_file "$t") || return 1
+  done
+  printf '%s\n' "$x"
+}
+
+# spec_shared SPEC: true when another plan (hidden ones included) in any
+# checkout's .superpowers/plans names SPEC's physical file, directly or
+# through a symlink alias. Anything unresolvable counts as sharing.
 spec_shared() {
-  local i co other other_abs other_spec
+  local i co other other_abs other_spec rc
   for i in "${!checkouts[@]}"; do
     co=${checkouts[$i]}
     [ -d "$co/.superpowers/plans" ] || continue
-    for other in "$co/.superpowers/plans"/*.md; do
+    for other in "$co/.superpowers/plans"/*.md "$co/.superpowers/plans"/.*.md; do
       [ -e "$other" ] || [ -L "$other" ] || continue
       other_abs=$(phys_file "$other") || return 0
       [ "$other_abs" != "$plan_abs" ] || continue
       # An unreadable plan might name the spec: keep it.
       [ -r "$other" ] || return 0
-      other_spec=$(spec_of "$other" "$co") || continue
+      rc=0
+      other_spec=$(spec_of "$other" "$co") || rc=$?
+      [ "$rc" -ne 3 ] || return 0
+      [ "$rc" -eq 0 ] || continue
+      other_spec=$(phys_target "$other_spec") || return 0
       [ "$other_spec" != "$1" ] || return 0
     done
   done
   return 1
 }
-if spec_abs=$(spec_of "$plan_abs" "$plan_co") \
-  && [ -f "$spec_abs" ] && [ ! -L "$spec_abs" ] \
-  && spec_co_i=$(checkout_of_subdir "$(dirname -- "$spec_abs")" specs) \
-  && untracked "${checkouts[$spec_co_i]}" "$spec_abs" \
-  && ! spec_shared "$spec_abs"; then
-  to_delete+=("$spec_abs")
-  is_dir+=(false)
+# The spec: a candidate when it is a regular, non-symlink file directly in
+# some checkout's .superpowers/specs. A tracked candidate refuses (exit 2);
+# a shared one is kept. Any other spec is skipped, not an error.
+spec_rc=0
+spec_abs=$(spec_of "$plan_abs" "$plan_co") || spec_rc=$?
+[ "$spec_rc" -ne 3 ] || die "refusing a spec path that contains a newline"
+if [ "$spec_rc" -eq 0 ] && [ -f "$spec_abs" ] && [ ! -L "$spec_abs" ] \
+  && spec_co_i=$(checkout_of_subdir "$(dirname -- "$spec_abs")" specs); then
+  untracked "${checkouts[$spec_co_i]}" "$spec_abs" || die "$spec_abs is tracked by git"
+  if ! spec_shared "$spec_abs"; then
+    to_delete+=("$spec_abs")
+    is_dir+=(false)
+  fi
 fi
 
 # The workspaces, one lookup per checkout.
 for i in "${!checkouts[@]}"; do
   co=${checkouts[$i]}
   ws_rc=0
-  ws=$("${BASH:-bash}" "$here/sdd-workspace" -C "$co" --existing "$plan_abs") || ws_rc=$?
+  # The trailing x keeps $() from stripping newlines that end the path.
+  ws=$("${BASH:-bash}" "$here/sdd-workspace" -C "$co" --existing "$plan_abs" && printf x) \
+    || ws_rc=$?
   [ "$ws_rc" -ne 1 ] || continue
   [ "$ws_rc" -eq 0 ] || die "sdd-workspace --existing failed (exit $ws_rc) in $co"
+  ws=${ws%"$nl"x}
   [ -n "$ws" ] || die "sdd-workspace printed no workspace in $co"
-  ws_abs=$(phys_file "$ws") || die "cannot resolve workspace $ws"
+  ws_rc=0
+  ws_abs=$(phys_file "$ws") || ws_rc=$?
+  [ "$ws_rc" -ne 3 ] || die "refusing a workspace path that contains a newline"
+  [ "$ws_rc" -eq 0 ] || die "cannot resolve workspace $ws"
   [ "$(dirname -- "$ws_abs")" = "$co/.superpowers/sdd" ] && [ "${sp_ok[$i]}" = true ] \
     && [ ! -L "$co/.superpowers/sdd" ] \
     || die "$ws is not directly inside $co/.superpowers/sdd"

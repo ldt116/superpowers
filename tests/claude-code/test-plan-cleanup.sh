@@ -482,6 +482,80 @@ deleted: $WS"
     expect_orphan "$name" "$SP/reviews/a review"
 }
 
+test_newline_plan_refused() {
+    # Command substitution strips trailing newlines: a plan named p.md<LF>
+    # must never resolve to its sibling p.md.
+    local name=newline_plan_refused
+    new_repo "$name"
+    standard_plan
+    write_plan "$SP/plans/p.md"$'\n' ".superpowers/specs/s.md"
+    write_plan "$SP/plans/p"$'\n'"q.md" ".superpowers/specs/s.md"
+    expect_refused "$name (trailing)" "$(snapshot)" "$REPO" "$SP/plans/p.md"$'\n'
+    expect_refused "$name (inside)" "$(snapshot)" "$REPO" "$SP/plans/p"$'\n'"q.md"
+}
+
+test_newline_workspace_refused() {
+    local name=newline_workspace_refused
+    new_repo "$name"
+    standard_plan
+    local wt="$CASE_DIR/w"$'\n'"t"
+    new_worktree "$wt"
+    claim "$wt" "$PLAN" >/dev/null
+    expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+}
+
+test_newline_spec_refused() {
+    # The Spec line has no newline, but its directory resolves physically
+    # into a checkout whose path has one.
+    local name=newline_spec_refused
+    new_repo "$name"
+    local wt="$CASE_DIR/w"$'\n'"t"
+    new_worktree "$wt"
+    write_spec "$wt/.superpowers/specs/s.md"
+    ln -s "$wt/.superpowers/specs" "$REPO/nl-specs"
+    PLAN="$SP/plans/p.md"
+    write_plan "$PLAN" "nl-specs/s.md"
+    claim "$REPO" "$PLAN" >/dev/null
+    expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+}
+
+test_tracked_spec_refused() {
+    local name=tracked_spec_refused
+    new_repo "$name"
+    standard_plan
+    git -C "$REPO" add -f "$SPEC"
+    git -C "$REPO" commit -q -m "track spec"
+    expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+}
+
+test_shared_spec_alias_kept() {
+    # The other plan names the spec through a symlink alias in specs/.
+    local name=shared_spec_alias_kept
+    new_repo "$name"
+    standard_plan
+    ln -s s.md "$SP/specs/alias.md"
+    write_plan "$SP/plans/q.md" ".superpowers/specs/alias.md"
+    run_pc -C "$REPO" --yes "$PLAN"
+    expect_rc "$name" 0
+    expect_lines "$name" "deleted: " "deleted: $PLAN
+deleted: $WS"
+    expect_exists "$name" "$SPEC" "$SP/specs/alias.md"
+    expect_orphan "$name" "$SPEC"
+}
+
+test_hidden_plan_shares_spec() {
+    local name=hidden_plan_shares_spec
+    new_repo "$name"
+    standard_plan
+    write_plan "$SP/plans/.q.md" ".superpowers/specs/s.md"
+    run_pc -C "$REPO" --yes "$PLAN"
+    expect_rc "$name" 0
+    expect_lines "$name" "deleted: " "deleted: $PLAN
+deleted: $WS"
+    expect_exists "$name" "$SPEC" "$SP/plans/.q.md"
+    expect_orphan "$name" "$SPEC"
+}
+
 main() {
     echo "=== Test: plan-cleanup ==="
     TEST_ROOT="$(cd "$(mktemp -d)" && pwd -P)"
@@ -505,6 +579,12 @@ main() {
     test_orphans_listed
     test_out_of_tree_spec_kept
     test_spaces_in_paths
+    test_newline_plan_refused
+    test_newline_workspace_refused
+    test_newline_spec_refused
+    test_tracked_spec_refused
+    test_shared_spec_alias_kept
+    test_hidden_plan_shares_spec
 
     echo ""
     if [[ "$FAILURES" -eq 0 ]]; then
