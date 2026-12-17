@@ -4,7 +4,7 @@
 # and the progress ledger. Print the plan directory's absolute path.
 #
 # One directory per plan (<scratch-dir>/sdd/<plan-basename>/, where
-# <scratch-dir> is <root>/<project-id> from using-superpowers/scripts/
+# <scratch-dir> is <repo-root>/.superpowers from using-superpowers/scripts/
 # scratch-dir) so a follow-up plan in the same project can never read or
 # overwrite another plan's artifacts. A stale ledger misread as current
 # progress makes controllers skip whole task sequences — plan-scoping removes
@@ -12,7 +12,7 @@
 #
 # Basename slugs collide when two plans share a filename (plans/alpha/plan.md
 # vs plans/beta/plan.md), so each workspace records its owning plan's path in
-# a plan-path marker (repo-relative in-repo, absolute outside). A workspace
+# a plan-path marker (repo-relative in-repo, absolute elsewhere). A workspace
 # owned by a different plan is skipped and the slug disambiguated with the
 # plan's parent-directory name, then a counter up to 100. Each candidate is
 # claimed lock-free by staging a populated .plan-path.<pid> file and atomically
@@ -25,11 +25,11 @@
 # resolves to the workspace whose marker already names it (#2630), so the
 # tasks after the one that deleted it still complete and review.
 #
-# The workspace lives outside the repository, under the per-user scratch
-# root (/tmp/superpowers-<uid>) keyed by project id: scratch never dirties
-# `git status`, never lands in a commit, and survives `git clean -fdx`. The
-# scratch-dir helper owns the root and the project id, refuses an unsafe
-# root (exit 2, no path), and umask 077 keeps the workspace owner-only.
+# The workspace lives in <repo-root>/.superpowers/sdd, a directory that
+# ignores itself (its own .gitignore holds `*`), so scratch never dirties
+# `git status` and never lands in a commit. The scratch-dir helper owns that
+# directory and its ignore file and refuses an unsafe one (exit 2, no path);
+# umask 077 keeps the workspace owner-only.
 #
 # Single source of truth for the workspace location, so task-brief and
 # review-package cannot drift to different directories.
@@ -39,7 +39,12 @@
 # checkout or worktree needs no `cd DIR ;` prefix, a compound that harnesses
 # cannot allowlist because DIR differs on every run (#1799).
 #
-# Usage: sdd-workspace [-C DIR] PLAN_FILE
+# --existing is a lookup only: it prints the workspace already claimed for
+# PLAN_FILE (exit 0) or prints nothing and exits 1 when none is. It never
+# creates a directory, a marker, or .superpowers, so a caller can ask once per
+# checkout whether a plan has artifacts there.
+#
+# Usage: sdd-workspace [-C DIR] [--existing] PLAN_FILE
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -49,8 +54,14 @@ if [ "${1:-}" = "-C" ]; then
   shift 2
 fi
 
+existing=false
+if [ "${1:-}" = "--existing" ]; then
+  existing=true
+  shift
+fi
+
 if [ $# -ne 1 ]; then
-  echo "usage: sdd-workspace [-C DIR] PLAN_FILE" >&2
+  echo "usage: sdd-workspace [-C DIR] [--existing] PLAN_FILE" >&2
   exit 2
 fi
 
@@ -69,10 +80,17 @@ slug=$(basename "$plan" .md)
 # strip Unix exec bits when unpacking marketplace packages (#2040).
 toplevel=$("${BASH:-bash}" "$here/sdd-repo")
 root=$(CDPATH='' cd -- "$toplevel" && pwd -P)
-# Two steps again: a failing scratch-dir (unsafe root) stops the script
+# Lookup mode must not create anything, and scratch-dir creates
+# .superpowers: derive the base from the root and stop when it is absent.
+# Normal mode asks scratch-dir, in two steps so a refusal stops the script
 # instead of leaving $scratch empty and base="/sdd".
-scratch=$("${BASH:-bash}" "$here/../../using-superpowers/scripts/scratch-dir" -C "$root")
-base="$scratch/sdd"
+if $existing; then
+  [ -d "$root/.superpowers" ] || exit 1
+  base="$root/.superpowers/sdd"
+else
+  scratch=$("${BASH:-bash}" "$here/../../using-superpowers/scripts/scratch-dir" -C "$root")
+  base="$scratch/sdd"
+fi
 
 # Normalize the plan path (physical directory, so relative/absolute/../
 # spellings of one plan compare equal) and express it as the marker value:
@@ -165,6 +183,12 @@ find_claimed() {
   done
   return 1
 }
+
+if $existing; then
+  [ -d "$base" ] && dir=$(find_claimed) || exit 1
+  print_dir "$dir"
+  exit 0
+fi
 
 if [ ! -f "$plan_abs" ]; then
   if [ -d "$base" ] && dir=$(find_claimed); then

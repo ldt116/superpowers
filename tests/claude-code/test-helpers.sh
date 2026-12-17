@@ -146,21 +146,12 @@ create_test_project() {
 
 # Cleanup test project
 # Usage: cleanup_test_project "$test_dir"
+# Plans created by create_test_plan live inside the project's own
+# .superpowers, so removing the project removes them too.
 cleanup_test_project() {
     local test_dir="$1"
-    local scratch=""
-    # Plans created by create_test_plan live in the project's scratch dir;
-    # resolve it before the project directory goes away.
     if [ -d "$test_dir" ]; then
-        # The helper's own stderr says why it refused the root.
-        scratch=$(bash "$SUPERPOWERS_REPO_ROOT/skills/using-superpowers/scripts/scratch-dir" -C "$test_dir") || {
-            echo "cleanup_test_project: could not resolve the scratch dir for $test_dir; it may be left behind" >&2
-            scratch=""
-        }
         rm -rf "$test_dir"
-    fi
-    if [ -n "$scratch" ]; then
-        rm -rf "$scratch"
     fi
 }
 
@@ -170,9 +161,12 @@ create_test_plan() {
     local project_dir="$1"
     local plan_name="${2:-test-plan}"
     local plan_file
-    plan_file="$(bash "$SUPERPOWERS_REPO_ROOT/skills/using-superpowers/scripts/scratch-dir" -C "$project_dir")/plans/$plan_name.md"
+    plan_file="$project_dir/.superpowers/plans/$plan_name.md"
 
     mkdir -p "$(dirname "$plan_file")"
+    # The project may not be a git repo yet, so write the self-ignore here
+    # the way scratch-dir would.
+    [ -e "$project_dir/.superpowers/.gitignore" ] || printf '*\n' > "$project_dir/.superpowers/.gitignore"
 
     cat > "$plan_file" <<'EOF'
 # Test Implementation Plan
