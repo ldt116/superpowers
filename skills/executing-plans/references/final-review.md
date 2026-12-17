@@ -4,9 +4,16 @@ Part of superpowers:executing-plans. Every task is complete and reviewed.
 
 ## Final Whole-Plan Review
 
+Before the review package, finish the plan's closing sections. The last
+task's brief ends at the first plan-level heading after it (`task-brief`
+names it), so nothing from there on is in any brief. Read those sections
+and run every check they name, comparing each `Expected:` line; fix any
+failure like a failing step before building the package. Plan-authoring
+notes (self-review, execution handoff) are not steps.
+
 After all tasks: one review of the entire branch diff against the FULL
 plan — not only the last task. Run
-`../subagent-driven-development/scripts/review-package PLAN_FILE MERGE_BASE HEAD`
+`bash ../subagent-driven-development/scripts/review-package PLAN_FILE MERGE_BASE HEAD`
 by its absolute path, from the working tree you're executing in (MERGE_BASE = the commit the branch started from, e.g.
 `git merge-base main HEAD`) and review from the file it prints. Point the
 reviewer at every task review's recorded non-critical findings so it can

@@ -12,7 +12,6 @@ Dispatch a code reviewer subagent to catch issues before they cascade. The revie
 ## When to Request Review
 
 **Mandatory:**
-- After each task in subagent-driven development
 - After completing major feature
 - Before merge to main
 
@@ -20,6 +19,8 @@ Dispatch a code reviewer subagent to catch issues before they cascade. The revie
 - When stuck (fresh perspective)
 - Before refactoring (baseline check)
 - After fixing complex bug
+
+**Executing a plan?** superpowers:subagent-driven-development and superpowers:executing-plans each run their own review after every task, and both end with one whole-branch review using [code-reviewer.md](code-reviewer.md). Follow their review steps; don't add another review of your own.
 
 ## How to Request
 
@@ -34,10 +35,10 @@ HEAD_SHA=$(git rev-parse HEAD)
 Dispatch a `general-purpose` subagent, filling the template at [code-reviewer.md](code-reviewer.md)
 
 **Placeholders:**
-- `{DESCRIPTION}` - Brief summary of what you built
-- `{PLAN_OR_REQUIREMENTS}` - REQUIRED: what it should do (plan file path, task text, or requirements). Never dispatch with it empty — if no written requirements exist, pass `None written — code-only review` so the reviewer applies its requirements gate honestly.
-- `{BASE_SHA}` - Starting commit
-- `{HEAD_SHA}` - Ending commit
+- `[DESCRIPTION]` - Brief summary of what you built
+- `[PLAN_OR_REQUIREMENTS]` - REQUIRED: what it should do (plan file path, task text, or requirements). Never dispatch with it empty — if no written requirements exist, pass `None written — code-only review` so the reviewer applies its requirements gate honestly.
+- `[BASE_SHA]` - Starting commit
+- `[HEAD_SHA]` - Ending commit
 
 **What the reviewer does with your dispatch:** it re-runs risk diffs
 (write paths, auth/secrets/permissions, concurrency, plan-named risks)
@@ -50,33 +51,6 @@ prose verdicts come back as findings.
 - Fix Important issues before proceeding
 - Note Minor issues for later
 - Push back if reviewer is wrong (with reasoning)
-
-## Example
-
-```
-[Just completed Task 2: Add verification function]
-
-You: Let me request code review before proceeding.
-
-BASE_SHA=$(git log --oneline | grep "Task 1" | head -1 | cut -d' ' -f1)
-HEAD_SHA=$(git rev-parse HEAD)
-
-[Dispatch code reviewer subagent]
-  DESCRIPTION: Added verifyIndex() and repairIndex() with 4 issue types
-  PLAN_OR_REQUIREMENTS: Task 2 from the plan (tracker issue, or its materialized copy/file)
-  BASE_SHA: a7981ec
-  HEAD_SHA: 3df7661
-
-[Subagent returns]:
-  Strengths: Clean architecture, real tests
-  Issues:
-    Important: Missing progress indicators
-    Minor: Magic number (100) for reporting interval
-  Assessment: Ready to proceed
-
-You: [Fix progress indicators]
-[Continue to Task 3]
-```
 
 ## Common Rationalizations
 
