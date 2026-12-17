@@ -15,12 +15,15 @@
 # to themselves as the top level of this repository (same common directory).
 # Any other existing entry (prunable, a broken .git, another repository) is
 # skipped: never a source of deletion candidates or orphans, but its
-# .superpowers/plans still count when deciding whether a spec is shared. A
-# checkout's .superpowers counts only when it is a real directory, not a
-# symlink. All comparisons use physical paths, so a relative, `..`, or
-# symlinked spelling of the plan names the same files in the dry run and
-# with --yes. A plan, spec, or workspace path containing a newline is
-# refused (exit 2).
+# .superpowers/plans still count when deciding whether a spec is shared.
+# Git before 2.36 has no `worktree list -z`; its newline format is parsed
+# strictly, and output it cannot parse unambiguously (a path with a newline
+# or in quotes, records that do not match the registered worktrees) is
+# exit 2. A checkout's .superpowers counts only when it is a real
+# directory, not a symlink. All comparisons use physical paths, so a
+# relative, `..`, or symlinked spelling of the plan names the same files in
+# the dry run and with --yes. A plan, spec, or workspace path containing a
+# newline is refused (exit 2).
 #
 # - Plan: a regular, non-symlink file directly inside some checkout's
 #   .superpowers/plans (itself not a symlink), and untracked. Else exit 2.
@@ -118,7 +121,6 @@ untracked() {
 
 # --- Checkouts ----------------------------------------------------------------
 git rev-parse --show-toplevel >/dev/null 2>&1 || die "not inside a git work tree"
-git worktree list --porcelain -z >/dev/null || die "git worktree list failed"
 
 # git_dir_of DIR ARG: print the physical directory `git -C DIR rev-parse ARG`
 # names, then "x", which the caller strips, so a trailing newline survives $().
@@ -162,18 +164,72 @@ add_checkout() {
     sp_ok+=(false)
   fi
 }
-path=""
-while IFS= read -r -d '' line; do
-  case "$line" in
-    "worktree "*) path=${line#worktree } ;;
-    bare) path="" ;;
-    "")
-      [ -z "$path" ] || add_checkout "$path"
-      path=""
-      ;;
-  esac
-done < <(git worktree list --porcelain -z)
-[ -z "$path" ] || add_checkout "$path"
+# parse_newline_listing TEXT: append to entries the non-bare paths in TEXT,
+# the newline `git worktree list --porcelain` output of git before 2.36,
+# which prints paths raw, so a path holding a newline can forge lines. Fail
+# unless every line fits git's record grammar in git's order, every path is
+# absolute (a quoted one is not), and the complete records (a truncated
+# last one does not count) number exactly the main worktree plus the linked
+# ones registered in the common directory.
+parse_newline_listing() {
+  local line state=next path="" records=0 linked=0 d
+  local found=()
+  while IFS= read -r line; do
+    case "$state:$line" in
+      "next:worktree /"* | "next:worktree "[A-Za-z]:/*)
+        path=${line#worktree }
+        state=wt
+        ;;
+      wt:bare) path="" state=bare ;;
+      "wt:HEAD "?*) state="head" ;;
+      "head:branch "?* | head:detached) state=ref ;;
+      head:locked | "head:locked "* | ref:locked | "ref:locked "*) state=lock ;;
+      head:prunable | "head:prunable "* | ref:prunable | "ref:prunable "* \
+        | lock:prunable | "lock:prunable "*) state=prune ;;
+      bare: | head: | ref: | lock: | prune:)
+        records=$((records + 1))
+        [ -z "$path" ] || found+=("$path")
+        path="" state=next
+        ;;
+      *) return 1 ;;
+    esac
+  done < <(printf '%s' "$1")
+  for d in "$common/worktrees"/* "$common/worktrees"/.*; do
+    case "${d##*/}" in
+      . | ..) continue ;;
+    esac
+    # git lists an entry only when its gitdir file reads non-empty.
+    if [ -f "$d/gitdir" ] && [ -r "$d/gitdir" ] && [ -s "$d/gitdir" ]; then
+      linked=$((linked + 1))
+    fi
+  done
+  [ "$records" -eq $((linked + 1)) ] || return 1
+  entries+=("${found[@]+"${found[@]}"}")
+}
+
+entries=()  # the non-bare paths `git worktree list` names
+if git worktree list --porcelain -z >/dev/null 2>&1; then
+  path=""
+  while IFS= read -r -d '' line; do
+    case "$line" in
+      "worktree "*) path=${line#worktree } ;;
+      bare) path="" ;;
+      "")
+        [ -z "$path" ] || entries+=("$path")
+        path=""
+        ;;
+    esac
+  done < <(git worktree list --porcelain -z)
+  [ -z "$path" ] || entries+=("$path")
+else
+  # git before 2.36 has no -z.
+  listing=$(git worktree list --porcelain && printf x) || die "git worktree list failed"
+  parse_newline_listing "${listing%x}" \
+    || die "cannot parse \`git worktree list --porcelain\` output unambiguously"
+fi
+for e in "${entries[@]+"${entries[@]}"}"; do
+  add_checkout "$e"
+done
 [ ${#checkouts[@]} -gt 0 ] || die "no checkouts found"
 
 # checkout_of_subdir DIR SUB: print the index of the checkout whose real

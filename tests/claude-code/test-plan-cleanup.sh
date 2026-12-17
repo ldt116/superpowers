@@ -711,10 +711,125 @@ test_unenterable_c_dir_refused() {
     fi
 }
 
+# make_old_git: $OLD_GIT_DIR/git behaves like git before 2.36, whose
+# `worktree list` has no -z and prints paths raw. OLD_GIT_QUOTE=1 also
+# wraps worktree paths ending in /wt in double quotes; OLD_GIT_FAIL=1 makes
+# every `worktree list` fail. The real git is $OLD_GIT_REAL.
+OLD_GIT_DIR=""
+make_old_git() {
+    OLD_GIT_DIR="$TEST_ROOT/old-git"
+    OLD_GIT_REAL=$(command -v git)
+    export OLD_GIT_REAL
+    mkdir -p "$OLD_GIT_DIR"
+    cat > "$OLD_GIT_DIR/git" <<'EOF'
+#!/usr/bin/env bash
+wl=false z=false
+for a in "$@"; do
+    case "$a" in worktree) wl=true ;; -z) z=true ;; esac
+done
+if $wl; then
+    if $z; then echo "error: unknown switch \`z'" >&2; exit 129; fi
+    if [ -n "${OLD_GIT_FAIL:-}" ]; then echo "fatal: simulated failure" >&2; exit 128; fi
+    if [ -n "${OLD_GIT_QUOTE:-}" ]; then
+        "$OLD_GIT_REAL" "$@" | sed 's|^worktree \(.*/wt\)$|worktree "\1"|'
+        exit "${PIPESTATUS[0]}"
+    fi
+fi
+exec "$OLD_GIT_REAL" "$@"
+EOF
+    chmod +x "$OLD_GIT_DIR/git"
+}
+
+# old_git_fixture NAME [WT]: the standard fixture plus a linked worktree WT
+# (default $CASE_DIR/wt) holding a plan that names the same spec, and a
+# workspace claimed there for the plan. Sets WT and WT_WS.
+old_git_fixture() {
+    new_repo "$1"
+    standard_plan
+    WT=${2:-"$CASE_DIR/wt"}
+    new_worktree "$WT"
+    write_plan "$WT/.superpowers/plans/q.md" "\`$SPEC\`"
+    WT_WS=$(claim "$WT" "$PLAN")
+}
+
+test_old_git_fallback() {
+    # Without -z, the newline format still finds the linked worktree: its
+    # workspace is deleted and its plan keeps the shared spec.
+    local name=old_git_fallback
+    old_git_fixture "$name"
+    if PATH="$OLD_GIT_DIR:$PATH" git -C "$REPO" worktree list --porcelain -z >/dev/null 2>&1; then
+        fail "$name: the simulated old git rejects -z"
+    else
+        pass "$name: the simulated old git rejects -z"
+    fi
+    PATH="$OLD_GIT_DIR:$PATH" run_pc -C "$REPO" --yes "$PLAN"
+    expect_rc "$name" 0
+    expect_lines "$name" "deleted: " "deleted: $PLAN
+deleted: $WS
+deleted: $WT_WS"
+    expect_exists "$name" "$SPEC" "$WT/.superpowers/plans/q.md"
+    expect_orphan "$name" "$SPEC"
+}
+
+test_old_git_hidden_admin_id() {
+    # Older git named a worktree's admin directory after its basename, so a
+    # dot-named one counts as registered too.
+    local name=old_git_hidden_admin_id admin
+    old_git_fixture "$name"
+    admin=$(git -C "$WT" rev-parse --absolute-git-dir)
+    mv "$admin" "${admin%/*}/.wt"
+    printf 'gitdir: %s\n' "${admin%/*}/.wt" > "$WT/.git"
+    PATH="$OLD_GIT_DIR:$PATH" run_pc -C "$REPO" --yes "$PLAN"
+    expect_rc "$name" 0
+    expect_lines "$name" "deleted: " "deleted: $PLAN
+deleted: $WS
+deleted: $WT_WS"
+    expect_exists "$name" "$SPEC"
+}
+
+test_old_git_list_failure_refused() {
+    local name=old_git_list_failure_refused
+    old_git_fixture "$name"
+    OLD_GIT_FAIL=1 PATH="$OLD_GIT_DIR:$PATH" \
+        expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+    expect_stderr_has "$name" "git worktree list failed"
+}
+
+test_old_git_newline_path_refused() {
+    # The raw path spills onto a second line that is no porcelain line.
+    local name=old_git_newline_path_refused
+    old_git_fixture "$name" "$TEST_ROOT/$name/w"$'\n'"t"
+    PATH="$OLD_GIT_DIR:$PATH" expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+    expect_stderr_has "$name" "cannot parse"
+}
+
+test_old_git_forged_record_refused() {
+    # The raw path forges a complete record for a directory that does not
+    # exist, and the real worktree's lines then read as a record for
+    # another one: every line parses, but there is one record too many.
+    local name=old_git_forged_record_refused head
+    head=$(printf '%040d' 0)
+    old_git_fixture "$name" \
+        "$TEST_ROOT/$name/a"$'\n'"HEAD $head"$'\n\n'"worktree $TEST_ROOT/$name/b"
+    PATH="$OLD_GIT_DIR:$PATH" expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+    expect_stderr_has "$name" "cannot parse"
+}
+
+test_old_git_quoted_path_refused() {
+    # A quoted path names no directory as printed; skipping it would miss
+    # the worktree's plan that shares the spec.
+    local name=old_git_quoted_path_refused
+    old_git_fixture "$name"
+    OLD_GIT_QUOTE=1 PATH="$OLD_GIT_DIR:$PATH" \
+        expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+    expect_stderr_has "$name" "cannot parse"
+}
+
 main() {
     echo "=== Test: plan-cleanup ==="
     TEST_ROOT="$(cd "$(mktemp -d)" && pwd -P)"
     trap cleanup EXIT
+    make_old_git
 
     test_usage_errors
     test_dry_run_lists_without_deleting
@@ -748,6 +863,12 @@ main() {
     test_nested_non_checkout_entry_skipped
     test_non_checkout_entry_keeps_shared_spec
     test_unlistable_skipped_plans_keep_spec
+    test_old_git_fallback
+    test_old_git_hidden_admin_id
+    test_old_git_list_failure_refused
+    test_old_git_newline_path_refused
+    test_old_git_forged_record_refused
+    test_old_git_quoted_path_refused
 
     echo ""
     if [[ "$FAILURES" -eq 0 ]]; then
