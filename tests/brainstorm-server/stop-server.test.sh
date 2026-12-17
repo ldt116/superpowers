@@ -14,12 +14,9 @@ PASS=0; FAIL=0
 PIDS=()
 DIRS=()
 
-# Session deletion is keyed on the real scratch root (scratch-dir --root), so
-# the test root is a safe one (mode 700) in a temp dir, never the real /tmp.
+# Session deletion is keyed on the physical parent being /tmp and the name
+# brainstorm-*. TEST_ROOT holds a throwaway repo for the kept-session cases.
 TEST_ROOT="$(mktemp -d)"
-export SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/superpowers-test"
-export SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy"
-mkdir -m 700 "$SUPERPOWERS_SCRATCH_ROOT"
 
 cleanup() {
   for pid in "${PIDS[@]}"; do
@@ -204,76 +201,59 @@ start_session() {
   echo "$SRV" > "$sess/state/server.pid"
 }
 
-SESS="$SUPERPOWERS_SCRATCH_ROOT/brainstorm-123-456"; track_dir "$SESS"
-start_session "$SESS"
-OUT="$("$STOP" "$SESS")"
-if [[ ! -e "$SESS" ]] && [[ "$OUT" == *stopped* ]]; then
-  ok "stop deletes a no-project session under the scratch root"
-else
-  bad "no-project session under the scratch root was not deleted" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
-fi
-
-SESS="$SUPERPOWERS_SCRATCH_ROOT/myapp-3f9c2e/brainstorm/123-456"; track_dir "$SESS"
-start_session "$SESS"
-OUT="$("$STOP" "$SESS")"
-if [[ -d "$SESS" ]] && [[ "$OUT" == *stopped* ]]; then
-  ok "stop keeps a project session"
-else
-  bad "project session was deleted or stop failed" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
-fi
-
-# The parent half of the deletion guard: brainstorm-* outside the real
-# scratch root is kept, even under another superpowers-* directory.
-for parent in not-scratch superpowers-other; do
-  SESS="$TEST_ROOT/$parent/brainstorm-123-456"; track_dir "$SESS"
-  start_session "$SESS"
-  OUT="$("$STOP" "$SESS")"
-  if [[ -d "$SESS" ]] && [[ "$OUT" == *stopped* ]]; then
-    ok "stop keeps a brainstorm-* session under $parent/, not the scratch root"
-  else
-    bad "brainstorm-* session under $parent/ was deleted or stop failed" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
-  fi
-done
-
-# An override root with any name is the real root: its no-project sessions
-# are deleted.
-custom_root="$TEST_ROOT/custom-root"
-mkdir -m 700 "$custom_root"
-SESS="$custom_root/brainstorm-123-456"; track_dir "$SESS"
-start_session "$SESS"
-OUT="$(SUPERPOWERS_SCRATCH_ROOT="$custom_root" "$STOP" "$SESS")"
-if [[ ! -e "$SESS" ]] && [[ "$OUT" == *stopped* ]]; then
-  ok "stop deletes a no-project session under an override root of any name"
-else
-  bad "no-project session under an override root was not deleted" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
-fi
-
-# A root the helper refuses (mode 755) is not trusted: the session is kept.
-unsafe_root="$TEST_ROOT/superpowers-unsafe"
-mkdir -p "$unsafe_root" && chmod 755 "$unsafe_root"
-SESS="$unsafe_root/brainstorm-123-456"; track_dir "$SESS"
-start_session "$SESS"
-OUT="$(SUPERPOWERS_SCRATCH_ROOT="$unsafe_root" MSYSTEM="" "$STOP" "$SESS" 2>/dev/null)"
-case "$(uname -s)" in
-  MSYS*|MINGW*|CYGWIN*) ok "unsafe-root case skipped (mode bits are fake here)" ;;
-  *)
-    if [[ -d "$SESS" ]] && [[ "$OUT" == *stopped* ]]; then
-      ok "stop keeps a session under a scratch root the helper refuses"
-    else
-      bad "session under a refused scratch root was deleted or stop failed" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
-    fi
-    ;;
-esac
-
-# Legacy no-project fallback /tmp/brainstorm-*: still deleted. The unique
-# name is created and removed by this test only.
+# The only deleted sessions: brainstorm-<id> directly under the physical /tmp.
+# The unique names are created and removed by this test only.
 SESS="/tmp/brainstorm-stoptest-$$-$RANDOM"; track_dir "$SESS"
 start_session "$SESS"
 OUT="$("$STOP" "$SESS")"
 if [[ ! -e "$SESS" ]] && [[ "$OUT" == *stopped* ]]; then
-  ok "stop deletes a legacy /tmp/brainstorm-* session"
+  ok "stop deletes a /tmp/brainstorm-* session"
 else
-  bad "legacy /tmp/brainstorm-* session was not deleted" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
+  bad "/tmp/brainstorm-* session was not deleted" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
+fi
+
+# A project session under <repo>/.superpowers/brainstorm is kept.
+REPO="$TEST_ROOT/repo"; mkdir -p "$REPO" && git -C "$REPO" init -q
+SESS="$REPO/.superpowers/brainstorm/x"; track_dir "$SESS"
+start_session "$SESS"
+OUT="$("$STOP" "$SESS")"
+if [[ -d "$SESS" ]] && [[ "$OUT" == *stopped* ]]; then
+  ok "stop keeps a project session under .superpowers/brainstorm"
+else
+  bad "project session was deleted or stop failed" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
+fi
+
+# /tmp/other-x does not match brainstorm-*: kept.
+SESS="/tmp/other-stoptest-$$-$RANDOM"; track_dir "$SESS"
+start_session "$SESS"
+OUT="$("$STOP" "$SESS")"
+if [[ -d "$SESS" ]] && [[ "$OUT" == *stopped* ]]; then
+  ok "stop keeps /tmp/other-* (name does not match brainstorm-*)"
+else
+  bad "/tmp/other-* session was deleted or stop failed" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
+fi
+
+# brainstorm-* whose parent is not /tmp is kept.
+SESS="$TEST_ROOT/not-tmp/brainstorm-123-456"; track_dir "$SESS"
+start_session "$SESS"
+OUT="$("$STOP" "$SESS")"
+if [[ -d "$SESS" ]] && [[ "$OUT" == *stopped* ]]; then
+  ok "stop keeps a brainstorm-* session whose parent is not /tmp"
+else
+  bad "brainstorm-* session outside /tmp was deleted or stop failed" "exists=$([[ -e "$SESS" ]] && echo yes || echo no) out=$OUT"
+fi
+
+# A /tmp/brainstorm-link symlink to a project session: the name matches but
+# the physical target is not under /tmp, so the target is kept.
+TARGET="$REPO/.superpowers/brainstorm/y"; track_dir "$TARGET"
+start_session "$TARGET"
+LINK="/tmp/brainstorm-link-$$-$RANDOM"; track_dir "$LINK"
+ln -s "$TARGET" "$LINK"
+OUT="$("$STOP" "$LINK")"
+if [[ -d "$TARGET" ]] && [[ "$OUT" == *stopped* ]]; then
+  ok "stop keeps the target of a /tmp/brainstorm-* symlink"
+else
+  bad "symlink target was deleted or stop failed" "exists=$([[ -e "$TARGET" ]] && echo yes || echo no) out=$OUT"
 fi
 
 echo "--- Results: $PASS passed, $FAIL failed ---"

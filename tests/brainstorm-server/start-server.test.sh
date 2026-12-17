@@ -10,21 +10,19 @@ TEST_DIR="${TMPDIR:-/tmp}/brainstorm-start-test-$$"
 passed=0
 failed=0
 
-# Sessions land under the per-user scratch root; point it (and the legacy
-# root) into the test dir so nothing is written under the real /tmp/superpowers*.
-export SUPERPOWERS_SCRATCH_ROOT="$TEST_DIR/scratch"
-export SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_DIR/legacy"
-
 cleanup() {
   rm -rf "$TEST_DIR"
 }
 trap cleanup EXIT
 
-# <scratch-dir> for a project dir: root / basename-md5(physical path)[:6].
+# Sessions for a project in a git repo land under <repo>/.superpowers.
 project_scratch() {
-  local phys
-  phys="$(cd "$1" && pwd -P)"
-  echo "$SUPERPOWERS_SCRATCH_ROOT/$(basename "$phys")-$(printf %s "$phys" | md5sum | cut -c1-6)"
+  echo "$(cd "$1" && pwd -P)/.superpowers"
+}
+
+# A throwaway git repo at $1 (sessions under it are self-ignored).
+make_repo() {
+  mkdir -p "$1" && git -C "$1" init -q
 }
 
 pass() {
@@ -62,7 +60,8 @@ run_bounded() {
 echo ""
 echo "--- start-server.sh platform detection ---"
 
-mkdir -p "$TEST_DIR/fake-bin" "$TEST_DIR/project"
+mkdir -p "$TEST_DIR/fake-bin"
+make_repo "$TEST_DIR/project"
 make_fake_uname "$TEST_DIR/fake-bin"
 
 cat > "$TEST_DIR/fake-bin/node" <<'EOF'
@@ -144,14 +143,14 @@ chmod +x "$TEST_DIR/fake-bin/node"
 for relative_dir in "." "new project dir"; do
   caller_dir="$TEST_DIR/caller with space"
   rm -rf "$caller_dir"
-  mkdir -p "$caller_dir"
+  make_repo "$caller_dir"
   expected_root="$(cd "$caller_dir" && pwd -P)"
   if [[ "$relative_dir" != "." ]]; then
     expected_root="$expected_root/$relative_dir"
   fi
-  # Fork layout: session dirs live under <scratch-root>/<project-id>/,
-  # keyed by the physical project dir, never inside the project.
-  expected_scratch="$SUPERPOWERS_SCRATCH_ROOT/$(basename "$expected_root")-$(printf %s "$expected_root" | md5sum | cut -c1-6)"
+  # Session dirs live under <repo>/.superpowers; the caller dir is the repo
+  # root, so a project dir below it still resolves to the same place.
+  expected_scratch="$(cd "$caller_dir" && pwd -P)/.superpowers"
 
   captured=$(
     cd "$caller_dir" &&
@@ -168,11 +167,11 @@ for relative_dir in "." "new project dir"; do
       fail "--project-dir '$relative_dir' gives the server an absolute session dir keyed by the caller's cwd" \
            "expected prefix '$expected_scratch/brainstorm/', got: $captured" ;;
   esac
-  if [[ ! -e "$expected_root/.superpowers" ]]; then
-    pass "--project-dir '$relative_dir' writes nothing inside the project"
+  if [[ -z "$(git -C "$caller_dir" status --porcelain -uall)" ]]; then
+    pass "--project-dir '$relative_dir' leaves git status clean"
   else
-    fail "--project-dir '$relative_dir' writes nothing inside the project" \
-         "found $expected_root/.superpowers"
+    fail "--project-dir '$relative_dir' leaves git status clean" \
+         "$(git -C "$caller_dir" status --porcelain -uall)"
   fi
 
   if [[ -n "$brainstorm_dir" && -f "$brainstorm_dir/state/server.pid" ]]; then
@@ -185,12 +184,12 @@ for relative_dir in "." "new project dir"; do
 done
 
 echo ""
-echo "--- start-server.sh scratch root ---"
+echo "--- start-server.sh session location ---"
 
-# The fake MINGW uname would make the helper skip its mode-700 check.
+# The fake MINGW uname would make start-server skip nothing useful here.
 rm -f "$TEST_DIR/fake-bin/uname"
 
-# No --project-dir: the session is brainstorm-<id> directly under the root.
+# No --project-dir: the session is /tmp/brainstorm-<id>, deleted on stop.
 captured=$(
   cd "$TEST_DIR/project" &&
     PATH="$TEST_DIR/fake-bin:$PATH" MSYSTEM="" \
@@ -198,59 +197,79 @@ captured=$(
 )
 brainstorm_dir=$(echo "$captured" | grep "CAPTURED_BRAINSTORM_DIR=" | head -1 | sed 's/CAPTURED_BRAINSTORM_DIR=//')
 case "$brainstorm_dir" in
-  "$SUPERPOWERS_SCRATCH_ROOT/brainstorm-"*)
-    pass "no --project-dir puts the session at <root>/brainstorm-<id>" ;;
+  /tmp/brainstorm-*)
+    pass "no --project-dir puts the session at /tmp/brainstorm-<id>" ;;
   *)
-    fail "no --project-dir puts the session at <root>/brainstorm-<id>" \
-         "expected prefix '$SUPERPOWERS_SCRATCH_ROOT/brainstorm-', got: $captured" ;;
+    fail "no --project-dir puts the session at /tmp/brainstorm-<id>" \
+         "expected prefix '/tmp/brainstorm-', got: $captured" ;;
 esac
+[[ "$brainstorm_dir" == /tmp/brainstorm-* ]] && rm -rf "$brainstorm_dir"
 
-# An unsafe root (group/other-accessible) makes the helper fail: start-server
-# reports it as JSON, exits 1, and starts nothing.
-unsafe_root="$TEST_DIR/unsafe-root"
-mkdir -p "$unsafe_root" && chmod 755 "$unsafe_root"
-for args in "--project-dir $TEST_DIR/project" ""; do
-  # shellcheck disable=SC2086
-  out=$(
-    PATH="$TEST_DIR/fake-bin:$PATH" MSYSTEM="" SUPERPOWERS_SCRATCH_ROOT="$unsafe_root" \
-      bash "$START_SCRIPT" $args --foreground 2>/dev/null
-  )
-  status=$?
-  if [[ $status -eq 1 && "$out" == '{"error": "'*'"}' && "$out" != *CAPTURED_* ]]; then
-    pass "unsafe scratch root -> JSON error and exit 1 (${args:-no project dir})"
-  else
-    fail "unsafe scratch root -> JSON error and exit 1 (${args:-no project dir})" \
-         "status=$status out=$out"
-  fi
-done
+# --project-dir outside any git repo is treated as no project.
+nonrepo="$(mktemp -d)"
+captured=$(
+  PATH="$TEST_DIR/fake-bin:$PATH" MSYSTEM="" \
+    bash "$START_SCRIPT" --project-dir "$nonrepo" --foreground 2>&1 || true
+)
+brainstorm_dir=$(echo "$captured" | grep "CAPTURED_BRAINSTORM_DIR=" | head -1 | sed 's/CAPTURED_BRAINSTORM_DIR=//')
+case "$brainstorm_dir" in
+  /tmp/brainstorm-*)
+    pass "non_repo_project_dir: --project-dir outside a repo falls back to /tmp/brainstorm-<id>" ;;
+  *)
+    fail "non_repo_project_dir: --project-dir outside a repo falls back to /tmp/brainstorm-<id>" \
+         "expected prefix '/tmp/brainstorm-', got: $captured" ;;
+esac
+if [[ ! -e "$nonrepo/.superpowers" ]]; then
+  pass "non_repo_project_dir: writes nothing into the non-repo dir"
+else
+  fail "non_repo_project_dir: writes nothing into the non-repo dir" "found $nonrepo/.superpowers"
+fi
+[[ "$brainstorm_dir" == /tmp/brainstorm-* ]] && rm -rf "$brainstorm_dir"
+rm -rf "$nonrepo"
+
+# symlinked_superpowers: scratch-dir refuses, so start-server reports the
+# refusal as JSON, exits 1, and starts nothing.
+make_repo "$TEST_DIR/symrepo"
+mkdir -p "$TEST_DIR/symtarget"
+ln -s "$TEST_DIR/symtarget" "$TEST_DIR/symrepo/.superpowers"
+out=$(
+  PATH="$TEST_DIR/fake-bin:$PATH" MSYSTEM="" \
+    bash "$START_SCRIPT" --project-dir "$TEST_DIR/symrepo" --foreground 2>/dev/null
+)
+status=$?
+if [[ $status -eq 1 && "$out" == '{"error": "'*'"}' && "$out" != *CAPTURED_* ]]; then
+  pass "symlinked_superpowers -> JSON error and exit 1"
+else
+  fail "symlinked_superpowers -> JSON error and exit 1" "status=$status out=$out"
+fi
 
 # The JSON error stays valid JSON with a non-empty message when the helper's
-# message holds control characters (tab, CR, ^A in the root path), and when
+# message holds control characters (tab, CR, ^A in the repo path), and when
 # mktemp can't capture the helper's stderr at all.
 is_json_error() {
   node -e 'const e = JSON.parse(require("fs").readFileSync(0, "utf8")).error;
            process.exit(typeof e === "string" && e.length > 0 ? 0 : 1)' <<<"$1" 2>/dev/null
 }
-mkdir -m 700 "$TEST_DIR/tab-target"
-tab_root="$TEST_DIR/tab"$'\t'"cr"$'\r'"ctl"$'\001'"root"
-ln -s "$TEST_DIR/tab-target" "$tab_root"
+tab_repo="$TEST_DIR/tab"$'\t'"cr"$'\r'"ctl"$'\001'"repo"
+make_repo "$tab_repo"
+ln -s "$TEST_DIR/symtarget" "$tab_repo/.superpowers"
 out=$(
-  PATH="$TEST_DIR/fake-bin:$PATH" MSYSTEM="" SUPERPOWERS_SCRATCH_ROOT="$tab_root" \
-    bash "$START_SCRIPT" --foreground 2>/dev/null
+  PATH="$TEST_DIR/fake-bin:$PATH" MSYSTEM="" \
+    bash "$START_SCRIPT" --project-dir "$tab_repo" --foreground 2>/dev/null
 )
 status=$?
-if [[ $status -eq 1 && "$out" == *'\tcr\rctlroot'* ]] && is_json_error "$out"; then
-  pass "control characters in the scratch root path -> valid JSON error"
+if [[ $status -eq 1 && "$out" == *'\tcr\rctlrepo'* ]] && is_json_error "$out"; then
+  pass "control characters in the repo path -> valid JSON error"
 else
-  fail "control characters in the scratch root path -> valid JSON error" "status=$status out=$out"
+  fail "control characters in the repo path -> valid JSON error" "status=$status out=$out"
 fi
 # The helper's stderr then goes to ours: appended, so a log file already
 # holding earlier lines keeps them.
 out=$(
   {
     echo "earlier line" >&2
-    PATH="$TEST_DIR/fake-bin:$PATH" MSYSTEM="" SUPERPOWERS_SCRATCH_ROOT="$unsafe_root" \
-      TMPDIR="$TEST_DIR/no-such-tmpdir" bash "$START_SCRIPT" --foreground
+    PATH="$TEST_DIR/fake-bin:$PATH" MSYSTEM="" \
+      TMPDIR="$TEST_DIR/no-such-tmpdir" bash "$START_SCRIPT" --project-dir "$TEST_DIR/symrepo" --foreground
   } 2>"$TEST_DIR/mktemp-stderr.log"
 )
 status=$?
@@ -260,7 +279,7 @@ else
   fail "mktemp failure -> JSON error with a non-empty message" "status=$status out=$out"
 fi
 if [[ "$(head -n 1 "$TEST_DIR/mktemp-stderr.log")" == "earlier line" ]] \
-   && grep -q "must be mode 700" "$TEST_DIR/mktemp-stderr.log"; then
+   && grep -q "is a symlink" "$TEST_DIR/mktemp-stderr.log"; then
   pass "mktemp failure -> helper message appended to stderr, earlier lines kept"
 else
   fail "mktemp failure -> helper message appended to stderr, earlier lines kept" \
