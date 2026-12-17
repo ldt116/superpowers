@@ -68,7 +68,7 @@ them without refusing.
 From the top of the worktree, check for surviving artifacts there too:
 
 ```bash
-find .superpowers/plans .superpowers/specs .superpowers/sdd .superpowers/brainstorm .superpowers/reviews -mindepth 1 -maxdepth 1 ! -name '.last-*' 2>/dev/null || true
+find .superpowers/plans .superpowers/specs .superpowers/sdd .superpowers/brainstorm .superpowers/reviews -mindepth 1 -maxdepth 1 ! -path '.superpowers/brainstorm/.last-port' ! -path '.superpowers/brainstorm/.last-token' 2>/dev/null || true
 ```
 
 Each printed entry counts alongside the `git status` listing above and
@@ -256,7 +256,8 @@ git worktree prune  # Self-healing: clean up any stale registrations
 Step 2 listed files or artifacts: the worktree holds files that exist
 nowhere else — uncommitted plans, notes, or scratch work. `.superpowers/`
 content is never committed or force-added; options a and b apply to the
-other files only. Stop cleanup here. Leave the
+other files only, so when `.superpowers/` artifacts are all that remain,
+offer c and d alone. Stop cleanup here. Leave the
 worktree, its files, and its branch exactly as they are, and ask:
 
 ```

@@ -384,6 +384,52 @@ step2_artifact_fence() {
         fail "artifact fence lists plans/specs/sdd/brainstorm/reviews entries"
         echo "    got: '$out'"
     fi
+
+    # Only brainstorm's two markers are exempt: a .last-* name anywhere else
+    # is real content (plan-cleanup exempts exactly these two as well).
+    repo="$CASE_DIR/artifacts-last-names"
+    finishing_fixture "$repo" $'.superpowers/\n.worktrees/\n'
+    wt="$repo/.worktrees/feat"
+    mkdir -p "$wt/.superpowers"/{plans,brainstorm}
+    printf '*\n' >"$wt/.superpowers/.gitignore"
+    printf '1234\n' >"$wt/.superpowers/brainstorm/.last-port"
+    printf 'tok\n' >"$wt/.superpowers/brainstorm/.last-token"
+    : >"$wt/.superpowers/brainstorm/.last-other"
+    : >"$wt/.superpowers/plans/.last-x.md"
+    out="$(cd "$wt" && bash -c "$fence")"
+    if has_line "$out" ".superpowers/plans/.last-x.md" &&
+        has_line "$out" ".superpowers/brainstorm/.last-other" &&
+        [[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == "2" ]]; then
+        pass "artifact fence exempts only brainstorm/.last-port and .last-token, not other .last-* names"
+    else
+        fail "artifact fence exempts only brainstorm/.last-port and .last-token"
+        echo "    got: '$out'"
+    fi
+
+    # Step 6 re-runs the fence from inside the worktree while the shell sits
+    # outside it (the main repo root): leftovers print, a finished run prints
+    # nothing.
+    repo="$CASE_DIR/artifacts-from-outside"
+    finishing_fixture "$repo" $'.superpowers/\n.worktrees/\n'
+    wt="$repo/.worktrees/feat"
+    mkdir -p "$wt/.superpowers/plans"
+    printf '*\n' >"$wt/.superpowers/.gitignore"
+    : >"$wt/.superpowers/plans/x.md"
+    out="$(cd "$repo" && WORKTREE_PATH="$wt" bash -c 'cd "$WORKTREE_PATH" && '"$fence")"
+    if [[ "$out" == ".superpowers/plans/x.md" ]]; then
+        pass "Step 6 re-run from outside the worktree lists the leftover plan"
+    else
+        fail "Step 6 re-run from outside the worktree lists the leftover plan"
+        echo "    got: '$out'"
+    fi
+    rm "$wt/.superpowers/plans/x.md"
+    out="$(cd "$repo" && WORKTREE_PATH="$wt" bash -c 'cd "$WORKTREE_PATH" && '"$fence")"
+    if [[ -z "$out" ]]; then
+        pass "Step 6 re-run from outside the worktree prints nothing when none remain"
+    else
+        fail "Step 6 re-run from outside the worktree prints nothing when none remain"
+        echo "    got: '$out'"
+    fi
 }
 
 # Finishing runs the ownership-checked cleanup helper on merge and discard.
