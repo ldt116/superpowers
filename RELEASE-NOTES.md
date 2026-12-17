@@ -32,11 +32,17 @@ plan's specs, plan file, or SDD workspaces.
 
 - New `plan-cleanup [-C DIR] [--yes] PLAN_FILE` is fail-closed: phase 1
   verifies every target, phase 2 deletes. It refuses (exit 2, nothing
-  deleted) on a symlinked plan, `.superpowers`, `plans/`, `sdd/`, or
-  workspace, a tracked file (a tracked spec included), and newline paths.
-  A symlinked or out-of-tree spec is skipped, neither deleted nor a
-  refusal. A spec another plan also names is kept and listed as an
-  orphan, and orphans are listed without being deleted.
+  deleted) on a plan that is not an untracked regular file directly in a
+  checkout's `.superpowers/plans/`, a symlinked `.superpowers`, `plans/`,
+  `sdd/`, or workspace, a tracked file (a tracked spec or tracked
+  workspace content included), a newline path, a failed
+  `sdd-workspace --existing` check, or `git worktree list` output it
+  cannot parse unambiguously (git before 2.36 falls back to strict
+  newline parsing). A symlinked or out-of-tree spec is skipped, neither
+  deleted nor a refusal. Worktree entries that are not checkouts of this
+  repository are skipped: never a deletion source, but their plans still
+  count for spec sharing. A spec another plan also names is kept and
+  listed as an orphan, and orphans are listed without being deleted.
 - `finishing-a-development-branch` runs `plan-cleanup --yes` on merge and
   on confirmed discard.
 
