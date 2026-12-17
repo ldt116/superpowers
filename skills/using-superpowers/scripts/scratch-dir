@@ -29,8 +29,9 @@ die() {
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
-      [ -d "${2:-}" ] || die "bad -C directory: ${2:-}"
-      CDPATH='' cd -- "$2"
+      [ $# -ge 2 ] || die "usage: scratch-dir [-C DIR] (-C needs a directory)"
+      [ -d "$2" ] || die "bad -C directory: $2"
+      CDPATH='' cd -- "$2" 2>/dev/null || die "cannot enter -C directory: $2"
       shift 2
       ;;
     *)
@@ -43,25 +44,31 @@ toplevel=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git w
 toplevel=$(CDPATH='' cd -- "$toplevel" && pwd -P) || die "cannot resolve the work tree root"
 out="$toplevel/.superpowers"
 
-if [ ! -e "$out" ] && [ ! -L "$out" ]; then
-  # A lost race (another run created it) falls through to the checks.
-  mkdir "$out" 2>/dev/null || [ -d "$out" ] || die "could not create $out"
-fi
-[ ! -L "$out" ] || die "$out is a symlink (remove it)"
-[ -d "$out" ] || die "$out is not a directory (remove it)"
-[ -O "$out" ] || die "$out is not owned by you (remove it)"
-
-# Create-only: an existing .gitignore is left exactly as found.
-(set -C; printf '*\n' > "$out/.gitignore") 2>/dev/null || true
-
+# Every refusal that does not need the ignore file runs before anything is
+# created or written, so a refusal leaves the work tree exactly as found.
 # A tracked entry means this project commits under .superpowers/, and
 # check-ignore would pass for paths whose parents are tracked.
 [ -z "$(git -C "$toplevel" ls-files -- .superpowers)" ] \
   || die "$out has tracked entries (untrack them or use another location)"
 
+if [ -e "$out" ] || [ -L "$out" ]; then
+  [ ! -L "$out" ] || die "$out is a symlink (remove it)"
+  [ -d "$out" ] || die "$out is not a directory (remove it)"
+  [ -O "$out" ] || die "$out is not owned by you (remove it)"
+  for sub in plans specs sdd brainstorm reviews; do
+    # A symlinked subdirectory would send workspace writes outside the tree.
+    [ ! -L "$out/$sub" ] || die "$out/$sub is a symlinked subdirectory (remove it)"
+  done
+else
+  # A lost race (another run created it) falls through to the checks.
+  mkdir "$out" 2>/dev/null || [ -d "$out" ] || die "could not create $out"
+  [ ! -L "$out" ] && [ -d "$out" ] && [ -O "$out" ] || die "$out is not a directory you own (remove it)"
+fi
+
+# Create-only: an existing .gitignore is left exactly as found.
+(set -C; printf '*\n' > "$out/.gitignore") 2>/dev/null || true
+
 for sub in plans specs sdd brainstorm reviews; do
-  # A symlinked subdirectory would send workspace writes outside the tree.
-  [ ! -L "$out/$sub" ] || die "$out/$sub is a symlink (remove it)"
   git -C "$toplevel" check-ignore -q -- ".superpowers/$sub/.p" \
     || die "$out/$sub is not git-ignored (fix $out/.gitignore)"
 done

@@ -128,13 +128,64 @@ git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked
 run -C "$r"
 expect_refused "tracked_entry_refused"
 
-# symlinked_subdir_refused
+# symlinked_subdir_refused: asserts the -L check's own wording, so removing
+# that check fails here instead of being masked by the check-ignore layer.
 r="$(new_repo)"
 mkdir "$(dirname "$r")/outside"; mkdir "$r/.superpowers"
 ln -s "$(dirname "$r")/outside" "$r/.superpowers/sdd"
 run -C "$r"
-if [[ -z "$(ls -A "$(dirname "$r")/outside")" ]]; then expect_refused "symlinked_subdir_refused"
-else fail "symlinked_subdir_refused (wrote through symlink)"; fi
+if [[ -n "$(ls -A "$(dirname "$r")/outside")" ]]; then fail "symlinked_subdir_refused (wrote through symlink)"
+elif [[ $RC -eq 2 && -z "$OUT" && "$ERR" == *"symlinked subdirectory"* && ! -e "$r/.superpowers/.gitignore" ]]; then
+    pass "symlinked_subdir_refused"
+else fail "symlinked_subdir_refused (rc=$RC out='$OUT' err='$ERR')"; fi
+
+# unenterable_dash_C_refused: DIR exists but cannot be entered
+r="$(new_repo)"; mkdir "$(dirname "$r")/locked"; chmod 000 "$(dirname "$r")/locked"
+if [[ -x "$(dirname "$r")/locked" ]]; then echo "  [SKIP] unenterable_dash_C_refused (directory permissions not enforced, running as root?)"
+else
+    run -C "$(dirname "$r")/locked"
+    expect_refused "unenterable_dash_C_refused"
+fi
+chmod 755 "$(dirname "$r")/locked"
+
+# dash_C_without_argument_refused: clear usage message, not an empty name
+r="$(new_repo)"
+run -C
+if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == *"usage"* && "$ERR" != *"bad -C directory"* ]]; then
+    pass "dash_C_without_argument_refused"
+else fail "dash_C_without_argument_refused (rc=$RC out='$OUT' err='$ERR')"; fi
+
+# foreign_owner_refused: a .superpowers owned by another user. Needs root via
+# passwordless sudo to create one; skipped with a SKIP line otherwise. The
+# helper has no test-only bypass.
+r="$(new_repo)"
+if [[ "$(id -u)" -ne 0 ]] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null \
+    && sudo -n mkdir "$r/.superpowers" 2>/dev/null && [[ ! -O "$r/.superpowers" ]]; then
+    run -C "$r"
+    if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == *"not owned by you"* ]]; then pass "foreign_owner_refused"
+    else fail "foreign_owner_refused (rc=$RC out='$OUT' err='$ERR')"; fi
+    sudo -n rm -rf "$r/.superpowers"
+else
+    echo "  [SKIP] foreign_owner_refused (no root route to create a foreign-owned directory)"
+fi
+
+# tracked_refusal_writes_nothing: no stray .superpowers/.gitignore
+r="$(new_repo)"
+mkdir -p "$r/.superpowers/plans"; echo x > "$r/.superpowers/plans/x.md"
+git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked
+run -C "$r"
+if [[ $RC -eq 2 && ! -e "$r/.superpowers/.gitignore" ]]; then pass "tracked_refusal_writes_nothing"
+else fail "tracked_refusal_writes_nothing (rc=$RC, .gitignore exists)"; fi
+
+# tracked_deleted_gitignore_not_recreated: a tracked .gitignore deleted from
+# the working copy stays deleted when the helper refuses.
+r="$(new_repo)"
+mkdir "$r/.superpowers"; printf '*\n' > "$r/.superpowers/.gitignore"
+git -C "$r" add -f .superpowers/.gitignore; git -C "$r" commit -q -m tracked
+rm "$r/.superpowers/.gitignore"
+run -C "$r"
+if [[ $RC -eq 2 && ! -e "$r/.superpowers/.gitignore" ]]; then pass "tracked_deleted_gitignore_not_recreated"
+else fail "tracked_deleted_gitignore_not_recreated (rc=$RC)"; fi
 
 # removed_flags
 r="$(new_repo)"
