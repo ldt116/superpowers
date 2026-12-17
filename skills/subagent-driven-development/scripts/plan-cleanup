@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# Delete one finished plan's skill artifacts, and only what is proven to be
+# that plan's: the plan file, the spec its header names, and the SDD
+# workspaces claimed for it in any checkout of this repository. Every other
+# artifact is listed as an orphan and never touched.
+#
+# Phase 1 verifies every candidate and builds the deletion list. If any check
+# fails, it exits 2 with a one-line stderr reason, prints no delete lines, and
+# deletes nothing. Phase 2 prints the list ("delete: <path>"); with --yes it
+# deletes exactly those paths and prints "deleted: <path>" for each. Last
+# come "orphan: <path>" lines. A deletion that fails in phase 2 stops the
+# run with exit 1; the paths already deleted were printed.
+#
+# Checkouts are the existing paths in `git worktree list`. A checkout's
+# .superpowers counts only when it is a real directory, not a symlink. All
+# comparisons use physical paths, so a relative, `..`, or symlinked spelling
+# of the plan names the same files in the dry run and with --yes.
+#
+# - Plan: a regular, non-symlink file directly inside some checkout's
+#   .superpowers/plans (itself not a symlink), and untracked. Else exit 2.
+# - Spec: the first `**Spec:**` line's first backtick-quoted token, else its
+#   first whitespace token; relative paths resolve against the plan's
+#   checkout root. Deleted only when it is a regular, non-symlink, untracked
+#   file directly inside some checkout's .superpowers/specs (not a symlink)
+#   and no other plan in any checkout's .superpowers/plans names the same
+#   physical file. Otherwise it is skipped (and listed as an orphan if it
+#   sits in specs/).
+# - Workspaces: per checkout, `sdd-workspace --existing` finds the claimed
+#   one (exit 1: none there). Its physical parent must be that checkout's
+#   .superpowers/sdd, neither may be a symlink, and git must track nothing
+#   in it. Any other sdd-workspace exit is a failed check.
+# - Orphans: entries directly inside each checkout's
+#   .superpowers/{plans,specs,sdd,brainstorm,reviews} that are not being
+#   deleted, except brainstorm/.last-port and brainstorm/.last-token.
+#   Nothing else under .superpowers is listed or touched.
+#
+# Deletion is `rm -f --` for files and `rm -rf --` for workspace directories,
+# on verified non-empty absolute paths only, never a glob.
+#
+# -C DIR runs as if started in DIR, as in sdd-workspace.
+#
+# Usage: plan-cleanup [-C DIR] [--yes] PLAN_FILE
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+
+die() {
+  echo "plan-cleanup: $1" >&2
+  exit 2
+}
+
+usage="usage: plan-cleanup [-C DIR] [--yes] PLAN_FILE"
+yes=false
+if [ "${1:-}" = "-C" ]; then
+  [ -d "${2:-}" ] || die "bad -C directory: ${2:-}"
+  CDPATH='' cd -- "$2"
+  shift 2
+fi
+if [ "${1:-}" = "--yes" ]; then
+  yes=true
+  shift
+fi
+[ $# -eq 1 ] || die "$usage"
+case "$1" in
+  -*) die "$usage" ;;
+esac
+plan_arg=$1
+
+# phys_file PATH: print the physical spelling of PATH's directory joined with
+# PATH's last component (which is not itself resolved, so a symlinked file
+# stays visible as one). Fails when the directory does not exist.
+phys_file() {
+  local p=$1 d b
+  case "$p" in
+    */) return 1 ;;
+  esac
+  d=$(dirname -- "$p")
+  b=$(basename -- "$p")
+  case "$b" in
+    ""|.|..) return 1 ;;
+  esac
+  case "$d" in
+    /*) ;;
+    *) d="./$d" ;;
+  esac
+  d=$(CDPATH='' cd -- "$d" 2>/dev/null && pwd -P) || return 1
+  [ "$d" = "/" ] && d=""
+  printf '%s/%s\n' "$d" "$b"
+}
+
+# untracked CHECKOUT PATH: true when git tracks nothing at or under PATH.
+# A git error is a failed check, not "untracked".
+untracked() {
+  local out
+  out=$(git --literal-pathspecs -C "$1" ls-files -- "$2") \
+    || die "git ls-files failed in $1"
+  [ -z "$out" ]
+}
+
+# --- Checkouts ----------------------------------------------------------------
+git rev-parse --show-toplevel >/dev/null 2>&1 || die "not inside a git work tree"
+git worktree list --porcelain -z >/dev/null || die "git worktree list failed"
+
+checkouts=()  # physical checkout roots, deduplicated
+sp_ok=()      # "true" when that checkout's .superpowers is a real directory
+add_checkout() {
+  local phys c
+  [ -d "$1" ] || return 0
+  phys=$(CDPATH='' cd -- "$1" && pwd -P) || return 0
+  for c in "${checkouts[@]+"${checkouts[@]}"}"; do
+    [ "$c" = "$phys" ] && return 0
+  done
+  checkouts+=("$phys")
+  if [ -d "$phys/.superpowers" ] && [ ! -L "$phys/.superpowers" ]; then
+    sp_ok+=(true)
+  else
+    sp_ok+=(false)
+  fi
+}
+path=""
+while IFS= read -r -d '' line; do
+  case "$line" in
+    "worktree "*) path=${line#worktree } ;;
+    bare) path="" ;;
+    "")
+      [ -z "$path" ] || add_checkout "$path"
+      path=""
+      ;;
+  esac
+done < <(git worktree list --porcelain -z)
+[ -z "$path" ] || add_checkout "$path"
+[ ${#checkouts[@]} -gt 0 ] || die "no checkouts found"
+
+# checkout_of_subdir DIR SUB: print the index of the checkout whose real
+# .superpowers/SUB (not a symlink) is DIR; fail when none is.
+checkout_of_subdir() {
+  local i co
+  for i in "${!checkouts[@]}"; do
+    co=${checkouts[$i]}
+    if [ "${sp_ok[$i]}" = true ] && [ "$1" = "$co/.superpowers/$2" ] \
+      && [ -d "$co/.superpowers/$2" ] && [ ! -L "$co/.superpowers/$2" ]; then
+      printf '%s\n' "$i"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# --- Phase 1: verify ----------------------------------------------------------
+# The plan.
+plan_abs=$(phys_file "$plan_arg") || die "no such plan file: $plan_arg"
+[ ! -L "$plan_abs" ] || die "$plan_abs is a symlink"
+[ -f "$plan_abs" ] || die "no such plan file: $plan_abs"
+plan_co_i=$(checkout_of_subdir "$(dirname -- "$plan_abs")" plans) \
+  || die "$plan_abs is not directly inside a checkout's .superpowers/plans"
+plan_co=${checkouts[$plan_co_i]}
+untracked "$plan_co" "$plan_abs" || die "$plan_abs is tracked by git"
+
+to_delete=("$plan_abs")
+is_dir=(false)
+
+# spec_of PLAN CHECKOUT: print the physical path PLAN's Spec line names,
+# relative paths resolving against CHECKOUT. Fails when there is no Spec
+# line, or the named file's directory does not exist.
+spec_of() {
+  local line rest tok
+  line=$(grep -m1 -E '^\*\*Spec:\*\*' -- "$1") || return 1
+  line=${line%$'\r'}
+  rest=${line#\*\*Spec:\*\*}
+  case "$rest" in
+    *\`*\`*)
+      tok=${rest#*\`}
+      tok=${tok%%\`*}
+      ;;
+    *)
+      read -r tok _ <<< "$rest" || true
+      ;;
+  esac
+  [ -n "$tok" ] || return 1
+  case "$tok" in
+    /*) ;;
+    *) tok="$2/$tok" ;;
+  esac
+  phys_file "$tok"
+}
+
+# The spec: skipped (not an error) unless every ownership check holds.
+spec_shared() {
+  local i co other other_abs other_spec
+  for i in "${!checkouts[@]}"; do
+    co=${checkouts[$i]}
+    [ -d "$co/.superpowers/plans" ] || continue
+    for other in "$co/.superpowers/plans"/*.md; do
+      [ -e "$other" ] || [ -L "$other" ] || continue
+      other_abs=$(phys_file "$other") || return 0
+      [ "$other_abs" != "$plan_abs" ] || continue
+      # An unreadable plan might name the spec: keep it.
+      [ -r "$other" ] || return 0
+      other_spec=$(spec_of "$other" "$co") || continue
+      [ "$other_spec" != "$1" ] || return 0
+    done
+  done
+  return 1
+}
+if spec_abs=$(spec_of "$plan_abs" "$plan_co") \
+  && [ -f "$spec_abs" ] && [ ! -L "$spec_abs" ] \
+  && spec_co_i=$(checkout_of_subdir "$(dirname -- "$spec_abs")" specs) \
+  && untracked "${checkouts[$spec_co_i]}" "$spec_abs" \
+  && ! spec_shared "$spec_abs"; then
+  to_delete+=("$spec_abs")
+  is_dir+=(false)
+fi
+
+# The workspaces, one lookup per checkout.
+for i in "${!checkouts[@]}"; do
+  co=${checkouts[$i]}
+  ws_rc=0
+  ws=$("${BASH:-bash}" "$here/sdd-workspace" -C "$co" --existing "$plan_abs") || ws_rc=$?
+  [ "$ws_rc" -ne 1 ] || continue
+  [ "$ws_rc" -eq 0 ] || die "sdd-workspace --existing failed (exit $ws_rc) in $co"
+  [ -n "$ws" ] || die "sdd-workspace printed no workspace in $co"
+  ws_abs=$(phys_file "$ws") || die "cannot resolve workspace $ws"
+  [ "$(dirname -- "$ws_abs")" = "$co/.superpowers/sdd" ] && [ "${sp_ok[$i]}" = true ] \
+    && [ ! -L "$co/.superpowers/sdd" ] \
+    || die "$ws is not directly inside $co/.superpowers/sdd"
+  [ ! -L "$ws_abs" ] || die "$ws_abs is a symlink"
+  [ -d "$ws_abs" ] || die "$ws_abs is not a directory"
+  untracked "$co" "$ws_abs" || die "$ws_abs has files tracked by git"
+  to_delete+=("$ws_abs")
+  is_dir+=(true)
+done
+
+# --- Phase 2: print, and delete with --yes ------------------------------------
+# Last look before anything is printed or deleted: each path is absolute,
+# still spelled physically (no directory on it became a symlink), and is
+# not itself a symlink.
+for i in "${!to_delete[@]}"; do
+  p=${to_delete[$i]}
+  case "$p" in
+    /?*) ;;
+    *) die "refusing a non-absolute path: $p" ;;
+  esac
+  [ "$(phys_file "$p")" = "$p" ] && [ ! -L "$p" ] \
+    || die "$p changed during verification"
+done
+for i in "${!to_delete[@]}"; do
+  p=${to_delete[$i]}
+  if ! $yes; then
+    printf 'delete: %s\n' "$p"
+    continue
+  fi
+  if [ "${is_dir[$i]}" = true ]; then
+    rm -rf -- "$p" || { echo "plan-cleanup: failed to delete $p" >&2; exit 1; }
+  else
+    rm -f -- "$p" || { echo "plan-cleanup: failed to delete $p" >&2; exit 1; }
+  fi
+  printf 'deleted: %s\n' "$p"
+done
+
+# --- Orphans ------------------------------------------------------------------
+shopt -s nullglob dotglob
+for i in "${!checkouts[@]}"; do
+  [ "${sp_ok[$i]}" = true ] || continue
+  co=${checkouts[$i]}
+  for sub in plans specs sdd brainstorm reviews; do
+    d="$co/.superpowers/$sub"
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    for e in "$d"/*; do
+      case "$sub/${e##*/}" in
+        brainstorm/.last-port|brainstorm/.last-token) continue ;;
+      esac
+      listed=false
+      for p in "${to_delete[@]}"; do
+        [ "$p" != "$e" ] || listed=true
+      done
+      $listed || printf 'orphan: %s\n' "$e"
+    done
+  done
+done
