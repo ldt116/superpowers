@@ -388,7 +388,7 @@ step2_artifact_fence() {
 
 # Finishing runs the ownership-checked cleanup helper on merge and discard.
 plan_cleanup_named() {
-    if grep -q 'plan-cleanup --yes' "$FINISHING_SKILL"; then
+    if grep -qE 'plan-cleanup>? --yes' "$FINISHING_SKILL"; then
         pass "finishing skill names plan-cleanup --yes"
     else
         fail "finishing skill names plan-cleanup --yes"
