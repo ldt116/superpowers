@@ -591,6 +591,101 @@ test_ls_files_error_refused() {
     expect_stderr_has "$name" "git ls-files failed in $REPO"
 }
 
+# expect_standard_cleanup NAME: a --yes run from $REPO deleted exactly the
+# standard fixture's plan, spec, and workspace.
+expect_standard_cleanup() {
+    run_pc -C "$REPO" --yes "$PLAN"
+    expect_rc "$1" 0
+    expect_lines "$1" "deleted: " "deleted: $PLAN
+deleted: $SPEC
+deleted: $WS"
+    expect_gone "$1" "$PLAN" "$SPEC" "$WS"
+}
+
+test_missing_worktree_entry_skipped() {
+    local name=missing_worktree_entry_skipped
+    new_repo "$name"
+    standard_plan
+    new_worktree "$CASE_DIR/wt"
+    rm -rf "$CASE_DIR/wt"
+    expect_standard_cleanup "$name"
+}
+
+test_foreign_repo_entry_skipped() {
+    # The worktree's directory now holds a different repository, with a
+    # workspace whose marker names this plan. It is not a checkout of this
+    # repository: never a source of deletion candidates.
+    local name=foreign_repo_entry_skipped
+    new_repo "$name"
+    standard_plan
+    local wt="$CASE_DIR/wt" foreign_ws
+    new_worktree "$wt"
+    rm -rf "$wt"
+    git init -q -b main "$wt"
+    foreign_ws=$(claim "$wt" "$PLAN")
+    expect_standard_cleanup "$name"
+    expect_exists "$name" "$foreign_ws"
+    if grep -qF "$wt/" "$OUT"; then
+        fail "$name: nothing under the foreign repository is listed"
+    else
+        pass "$name: nothing under the foreign repository is listed"
+    fi
+}
+
+test_nested_non_checkout_entry_skipped() {
+    # A worktree inside the main checkout loses its .git: git now resolves
+    # the directory to the main checkout, so it is not a checkout itself.
+    local name=nested_non_checkout_entry_skipped
+    new_repo "$name"
+    standard_plan
+    new_worktree "$REPO/nested"
+    rm -f "$REPO/nested/.git"
+    expect_standard_cleanup "$name"
+}
+
+test_non_checkout_entry_keeps_shared_spec() {
+    # A worktree whose .git is gone is skipped, but a plan left in its
+    # .superpowers/plans naming the same spec still keeps the spec, and its
+    # workspace for this plan is not deleted.
+    local name=non_checkout_entry_keeps_shared_spec
+    new_repo "$name"
+    standard_plan
+    local wt="$CASE_DIR/wt" wt_ws
+    new_worktree "$wt"
+    write_plan "$wt/.superpowers/plans/q.md" "\`$SPEC\`"
+    wt_ws=$(claim "$wt" "$PLAN")
+    rm -f "$wt/.git"
+    run_pc -C "$REPO" --yes "$PLAN"
+    expect_rc "$name" 0
+    expect_lines "$name" "deleted: " "deleted: $PLAN
+deleted: $WS"
+    expect_exists "$name" "$SPEC" "$wt_ws" "$wt/.superpowers/plans/q.md"
+    expect_orphan "$name" "$SPEC"
+}
+
+test_unlistable_skipped_plans_keep_spec() {
+    # A skipped entry's plans directory that cannot be listed might hold a
+    # plan naming the spec: the spec is kept.
+    local name=unlistable_skipped_plans_keep_spec
+    if [[ "$(id -u)" -eq 0 ]]; then
+        echo "  [SKIP] $name: root can list a mode-000 directory"
+        return 0
+    fi
+    new_repo "$name"
+    standard_plan
+    local wt="$CASE_DIR/wt"
+    new_worktree "$wt"
+    write_plan "$wt/.superpowers/plans/q.md" "\`$SPEC\`"
+    rm -f "$wt/.git"
+    chmod 000 "$wt/.superpowers/plans"
+    run_pc -C "$REPO" --yes "$PLAN"
+    chmod 755 "$wt/.superpowers/plans"
+    expect_rc "$name" 0
+    expect_lines "$name" "deleted: " "deleted: $PLAN
+deleted: $WS"
+    expect_exists "$name" "$SPEC"
+}
+
 test_unenterable_c_dir_refused() {
     local name=unenterable_c_dir_refused
     if [[ "$(id -u)" -eq 0 ]]; then
@@ -648,6 +743,11 @@ main() {
     test_unenterable_c_dir_refused
     test_existing_lookup_error_refused
     test_ls_files_error_refused
+    test_missing_worktree_entry_skipped
+    test_foreign_repo_entry_skipped
+    test_nested_non_checkout_entry_skipped
+    test_non_checkout_entry_keeps_shared_spec
+    test_unlistable_skipped_plans_keep_spec
 
     echo ""
     if [[ "$FAILURES" -eq 0 ]]; then

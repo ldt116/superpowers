@@ -11,11 +11,16 @@
 # come "orphan: <path>" lines. A deletion that fails in phase 2 stops the
 # run with exit 1; the paths already deleted were printed.
 #
-# Checkouts are the existing paths in `git worktree list`. A checkout's
-# .superpowers counts only when it is a real directory, not a symlink. All
-# comparisons use physical paths, so a relative, `..`, or symlinked spelling
-# of the plan names the same files in the dry run and with --yes. A plan,
-# spec, or workspace path containing a newline is refused (exit 2).
+# Checkouts are the existing paths in `git worktree list` that git resolves
+# to themselves as the top level of this repository (same common directory).
+# Any other existing entry (prunable, a broken .git, another repository) is
+# skipped: never a source of deletion candidates or orphans, but its
+# .superpowers/plans still count when deciding whether a spec is shared. A
+# checkout's .superpowers counts only when it is a real directory, not a
+# symlink. All comparisons use physical paths, so a relative, `..`, or
+# symlinked spelling of the plan names the same files in the dry run and
+# with --yes. A plan, spec, or workspace path containing a newline is
+# refused (exit 2).
 #
 # - Plan: a regular, non-symlink file directly inside some checkout's
 #   .superpowers/plans (itself not a symlink), and untracked. Else exit 2.
@@ -24,9 +29,10 @@
 #   checkout root. A candidate is a regular, non-symlink file directly
 #   inside some checkout's .superpowers/specs (not a symlink); a tracked
 #   candidate is exit 2. It is deleted unless another plan (hidden ones
-#   included) in any checkout's .superpowers/plans names the same physical
-#   file, symlink aliases followed. Otherwise it is skipped (and listed as
-#   an orphan if it sits in specs/).
+#   included) in any checkout's or skipped entry's .superpowers/plans names
+#   the same physical file, symlink aliases followed, or one of those plans
+#   directories cannot be listed. Otherwise it is skipped (and listed as an
+#   orphan if it sits in specs/).
 # - Workspaces: per checkout, `sdd-workspace --existing` finds the claimed
 #   one (exit 1: none there). Its physical parent must be that checkout's
 #   .superpowers/sdd, neither may be a symlink, and git must track nothing
@@ -39,7 +45,8 @@
 # Deletion is `rm -f --` for files and `rm -rf --` for workspace directories,
 # on verified non-empty absolute paths only, never a glob.
 #
-# -C DIR runs as if started in DIR, as in sdd-workspace.
+# -C DIR runs as if started in DIR, as in sdd-workspace; a DIR that is
+# missing or cannot be entered is exit 2.
 #
 # Usage: plan-cleanup [-C DIR] [--yes] PLAN_FILE
 set -euo pipefail
@@ -113,13 +120,38 @@ untracked() {
 git rev-parse --show-toplevel >/dev/null 2>&1 || die "not inside a git work tree"
 git worktree list --porcelain -z >/dev/null || die "git worktree list failed"
 
-checkouts=()  # physical checkout roots, deduplicated
+# git_dir_of DIR ARG: print the physical directory `git -C DIR rev-parse ARG`
+# names, then "x", which the caller strips, so a trailing newline survives $().
+git_dir_of() {
+  local p
+  p=$(git -C "$1" rev-parse "$2" 2>/dev/null && printf x) || return 1
+  p=${p%"$nl"x}
+  case "$p" in
+    /*|[A-Za-z]:/*) ;;
+    *) p="$1/$p" ;;
+  esac
+  CDPATH='' cd -- "$p" 2>/dev/null && pwd -P && printf x
+}
+common=$(git_dir_of . --git-common-dir) || die "cannot resolve the git common directory"
+common=${common%"$nl"x}
+
+checkouts=()  # physical roots of this repository's checkouts, deduplicated
 sp_ok=()      # "true" when that checkout's .superpowers is a real directory
+skipped=()    # existing entries that are not a checkout of this repository
 add_checkout() {
-  local phys c
+  local phys top com c
   [ -d "$1" ] || return 0
-  phys=$(CDPATH='' cd -- "$1" && pwd -P && printf x) || return 0
-  phys=${phys%"$nl"x}
+  # A checkout of this repository: git resolves the directory to itself as
+  # the top level, and to this repository's common directory.
+  if phys=$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P && printf x) \
+    && top=$(git_dir_of "$1" --show-toplevel) \
+    && com=$(git_dir_of "$1" --git-common-dir) \
+    && [ "${top%"$nl"x}" = "${phys%"$nl"x}" ] && [ "${com%"$nl"x}" = "$common" ]; then
+    phys=${phys%"$nl"x}
+  else
+    skipped+=("$1")
+    return 0
+  fi
   for c in "${checkouts[@]+"${checkouts[@]}"}"; do
     [ "$c" = "$phys" ] && return 0
   done
@@ -219,12 +251,19 @@ phys_target() {
 }
 
 # spec_shared SPEC: true when another plan (hidden ones included) in any
-# checkout's .superpowers/plans names SPEC's physical file, directly or
-# through a symlink alias. Anything unresolvable counts as sharing.
+# checkout's or skipped worktree entry's .superpowers/plans names SPEC's
+# physical file, directly or through a symlink alias. Anything unresolvable
+# counts as sharing.
 spec_shared() {
-  local i co other other_abs other_spec rc
-  for i in "${!checkouts[@]}"; do
-    co=${checkouts[$i]}
+  local co d other other_abs other_spec rc
+  for co in "${checkouts[@]}" "${skipped[@]+"${skipped[@]}"}"; do
+    # A directory on the way to a plans directory that cannot be listed
+    # might hide a plan naming the spec: keep it.
+    for d in "$co" "$co/.superpowers" "$co/.superpowers/plans"; do
+      if [ -d "$d" ] && { [ ! -r "$d" ] || [ ! -x "$d" ]; }; then
+        return 0
+      fi
+    done
     [ -d "$co/.superpowers/plans" ] || continue
     for other in "$co/.superpowers/plans"/*.md "$co/.superpowers/plans"/.*.md; do
       [ -e "$other" ] || [ -L "$other" ] || continue
