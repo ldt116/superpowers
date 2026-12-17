@@ -256,5 +256,18 @@ else
   bad "symlink target was deleted or stop failed" "exists=$([[ -e "$TARGET" ]] && echo yes || echo no) out=$OUT"
 fi
 
+# An alias (symlink) to a qualifying /tmp/brainstorm-* session: the physical
+# directory is the one removed, not the alias path.
+REAL="/tmp/brainstorm-aliastest-$$-$RANDOM"; track_dir "$REAL"
+ALIAS="$TEST_ROOT/alias-to-session"
+start_session "$REAL"
+ln -s "$REAL" "$ALIAS"
+OUT="$("$STOP" "$ALIAS")"
+if [[ ! -e "$REAL" ]] && [[ "$OUT" == *stopped* ]]; then
+  ok "stop removes the physical /tmp/brainstorm-* dir reached through an alias"
+else
+  bad "alias to a /tmp/brainstorm-* session: physical dir not removed" "exists=$([[ -e "$REAL" ]] && echo yes || echo no) out=$OUT"
+fi
+
 echo "--- Results: $PASS passed, $FAIL failed ---"
 [ "$FAIL" -eq 0 ] || exit 1
