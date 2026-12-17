@@ -158,7 +158,8 @@ and the new one resumes from the same ledger.
   (`<repo-root>/.superpowers/sdd/<plan-basename>/`), home to
   every artifact for THIS plan: ledger, briefs, review packages. Another
   plan's directory is never yours to read or write.
-- The workspace is git-ignored, and finishing deletes it with the plan.
+- The workspace is git-ignored and never committed, and finishing deletes
+  it with the plan.
   `git clean -fdx` will destroy it; if that happens, recover the completed
   tasks from `git log`. Rulings and deferred minors are not in git: they
   are lost.
