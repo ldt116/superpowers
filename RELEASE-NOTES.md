@@ -32,8 +32,9 @@ plan's specs, plan file, or SDD workspaces.
 
 - New `plan-cleanup [-C DIR] [--yes] PLAN_FILE` is fail-closed: phase 1
   verifies every target, phase 2 deletes. It refuses (exit 2, nothing
-  deleted) on symlinks, tracked files, newline paths, and specs shared
-  with another plan, and lists orphans without deleting them.
+  deleted) on symlinks, tracked files (a tracked spec included), and
+  newline paths. A spec another plan also names is kept and listed as an
+  orphan, and orphans are listed without being deleted.
 - `finishing-a-development-branch` runs `plan-cleanup --yes` on merge and
   on confirmed discard.
 
