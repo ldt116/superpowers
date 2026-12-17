@@ -161,7 +161,8 @@ and the new one resumes from the same ledger.
 - The workspace lives outside the repository, under /tmp: it never
   dirties `git status`, never lands in a commit, and survives
   `git clean -fdx`. But /tmp is ephemeral — if the workspace is lost,
-  recover from `git log`.
+  recover the completed tasks from `git log`. Rulings and deferred minors
+  are not in git: they are lost.
 - Check for this plan's ledger at `<workspace>/progress.md`. If its first
   line names your plan file, tasks with a `Task <N>: complete` line are
   DONE — do not redo them; resume at the first task without one. Their

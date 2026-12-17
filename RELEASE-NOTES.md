@@ -22,11 +22,14 @@ divergence lists are unchanged.
   `references/final-review.md` ahead of the review package. Upstream's
   "`git clean -fdx` destroys the workspace" bullets (executing-plans and
   SDD) are dropped: the fork's workspace is outside the repo and survives
-  it.
+  it. Its warning that rulings and deferred minors are not in git moves
+  into executing-plans' "/tmp is ephemeral" bullet.
 - **`requesting-code-review`** adopts upstream's `[PLACEHOLDER]` syntax
   (matching `code-reviewer.md`) and drops the per-task Example, keeping
   the fork's required `[PLAN_OR_REQUIREMENTS]` and the
-  "what the reviewer does with your dispatch" contract.
+  "what the reviewer does with your dispatch" contract. Upstream's new
+  "Executing a plan?" pointer is reworded for divergence #2: both
+  executors review every task, so the agent adds no review of its own.
 - **`finishing-a-development-branch`** takes upstream's safer worktree
   cleanup, minus its `.superpowers/sdd` / `.superpowers/brainstorm`
   survival check: the fork's artifacts live outside the worktree, so
