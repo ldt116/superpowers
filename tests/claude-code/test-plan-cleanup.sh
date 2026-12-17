@@ -556,6 +556,41 @@ deleted: $WS"
     expect_orphan "$name" "$SPEC"
 }
 
+expect_stderr_has() {
+    if grep -qF -- "$2" "$ERR"; then
+        pass "$1: stderr names '$2'"
+    else
+        fail "$1: stderr names '$2' (got: $(head -c 300 "$ERR"))"
+    fi
+}
+
+test_existing_lookup_error_refused() {
+    # A linked worktree whose .superpowers is a symlink makes
+    # `sdd-workspace --existing` exit 2 there. That is a failed check, never
+    # "no workspace here": the run stops even though the plan's own
+    # checkout is sound.
+    local name=existing_lookup_error_refused
+    new_repo "$name"
+    standard_plan
+    local wt="$CASE_DIR/wt"
+    new_worktree "$wt"
+    mv "$wt/.superpowers" "$CASE_DIR/real-wt-sp"
+    ln -s "$CASE_DIR/real-wt-sp" "$wt/.superpowers"
+    expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+    expect_stderr_has "$name" "sdd-workspace --existing failed (exit 2)"
+}
+
+test_ls_files_error_refused() {
+    # A git error while proving the plan untracked is a failed check, not
+    # "untracked".
+    local name=ls_files_error_refused
+    new_repo "$name"
+    standard_plan
+    printf 'garbage' > "$REPO/.git/index"
+    expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+    expect_stderr_has "$name" "git ls-files failed in $REPO"
+}
+
 test_unenterable_c_dir_refused() {
     local name=unenterable_c_dir_refused
     if [[ "$(id -u)" -eq 0 ]]; then
@@ -611,6 +646,8 @@ main() {
     test_shared_spec_alias_kept
     test_hidden_plan_shares_spec
     test_unenterable_c_dir_refused
+    test_existing_lookup_error_refused
+    test_ls_files_error_refused
 
     echo ""
     if [[ "$FAILURES" -eq 0 ]]; then
