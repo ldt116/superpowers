@@ -11,7 +11,8 @@
 #
 # Fails closed, exit 2 with a one-line stderr message and empty stdout, when:
 # not inside a git work tree; -C names a missing directory; .superpowers is a
-# symlink, not a directory, or not owned by you; a probe path in each of the
+# symlink, not a directory, or not owned by you; any of its five
+# subdirectories is a symlink; it has tracked entries; a probe path in each of the
 # five subdirectories is not ignored (for example a partial .gitignore); or
 # an argument is unknown.
 #
@@ -53,7 +54,14 @@ fi
 # Create-only: an existing .gitignore is left exactly as found.
 (set -C; printf '*\n' > "$out/.gitignore") 2>/dev/null || true
 
+# A tracked entry means this project commits under .superpowers/, and
+# check-ignore would pass for paths whose parents are tracked.
+[ -z "$(git -C "$toplevel" ls-files -- .superpowers)" ] \
+  || die "$out has tracked entries (untrack them or use another location)"
+
 for sub in plans specs sdd brainstorm reviews; do
+  # A symlinked subdirectory would send workspace writes outside the tree.
+  [ ! -L "$out/$sub" ] || die "$out/$sub is a symlink (remove it)"
   git -C "$toplevel" check-ignore -q -- ".superpowers/$sub/.p" \
     || die "$out/$sub is not git-ignored (fix $out/.gitignore)"
 done

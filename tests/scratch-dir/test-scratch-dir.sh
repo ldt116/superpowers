@@ -121,6 +121,21 @@ want="$(spell "$(cd "$(dirname "$r")/wt" && pwd -P)/.superpowers")"
 if [[ $RC -eq 0 && "$OUT" == "$want" ]]; then pass "worktree_scoped"
 else fail "worktree_scoped (out='$OUT' want='$want')"; fi
 
+# tracked_entry_refused
+r="$(new_repo)"
+mkdir -p "$r/.superpowers/plans"; echo x > "$r/.superpowers/plans/x.md"
+git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked
+run -C "$r"
+expect_refused "tracked_entry_refused"
+
+# symlinked_subdir_refused
+r="$(new_repo)"
+mkdir "$(dirname "$r")/outside"; mkdir "$r/.superpowers"
+ln -s "$(dirname "$r")/outside" "$r/.superpowers/sdd"
+run -C "$r"
+if [[ -z "$(ls -A "$(dirname "$r")/outside")" ]]; then expect_refused "symlinked_subdir_refused"
+else fail "symlinked_subdir_refused (wrote through symlink)"; fi
+
 # removed_flags
 r="$(new_repo)"
 run -C "$r" --root
