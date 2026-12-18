@@ -155,18 +155,22 @@ if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == *"usage"* && "$ERR" != *"bad -C direct
     pass "dash_C_without_argument_refused"
 else fail "dash_C_without_argument_refused (rc=$RC out='$OUT' err='$ERR')"; fi
 
-# foreign_owner_refused: a .superpowers owned by another user. Needs root via
-# passwordless sudo to create one; skipped with a SKIP line otherwise. The
-# helper has no test-only bypass.
+# foreign_owner_refused: a .superpowers owned by another user. Creating one
+# needs root, so the case runs only when SUPERPOWERS_TEST_SUDO=1 opts in to
+# one `sudo -n mkdir`; by default it is skipped with a SKIP line and sudo is
+# never invoked. The helper has no test-only bypass. The root-owned
+# directory is empty in a directory you own, so plain rmdir removes it.
 r="$(new_repo)"
-if [[ "$(id -u)" -ne 0 ]] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null \
+if [[ "${SUPERPOWERS_TEST_SUDO:-}" != 1 ]]; then
+    echo "  [SKIP] foreign_owner_refused (set SUPERPOWERS_TEST_SUDO=1 to create a root-owned directory with sudo -n)"
+elif [[ "$(id -u)" -ne 0 ]] && command -v sudo >/dev/null 2>&1 \
     && sudo -n mkdir "$r/.superpowers" 2>/dev/null && [[ ! -O "$r/.superpowers" ]]; then
     run -C "$r"
     if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == *"not owned by you"* ]]; then pass "foreign_owner_refused"
     else fail "foreign_owner_refused (rc=$RC out='$OUT' err='$ERR')"; fi
-    sudo -n rm -rf "$r/.superpowers"
+    rmdir "$r/.superpowers"
 else
-    echo "  [SKIP] foreign_owner_refused (no root route to create a foreign-owned directory)"
+    echo "  [SKIP] foreign_owner_refused (SUPERPOWERS_TEST_SUDO=1, but sudo -n could not create a root-owned directory)"
 fi
 
 # tracked_refusal_writes_nothing: no stray .superpowers/.gitignore
