@@ -1844,6 +1844,41 @@ PLAN
         echo "    rc: $ex_rc out: $ex_out want: $ge_ws"
     fi
 
+    # --existing with a drive-letter-shaped path whose every ancestor is
+    # missing claims nothing: exit 1, no output, nothing created.
+    local dl_plan dl_before
+    dl_before="$(cd "$ge_repo" && find . -path ./.git -prune -o -print | LC_ALL=C sort)"
+    for dl_plan in 'Q:/nope/plan.md' 'Q:/plan.md'; do
+        ex_rc=0
+        ex_out="$("$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo" --existing "$dl_plan" 2>&1)" || ex_rc=$?
+        if [[ "$ex_rc" -eq 1 && -z "$ex_out" \
+            && "$(cd "$ge_repo" && find . -path ./.git -prune -o -print | LC_ALL=C sort)" == "$dl_before" ]]; then
+            pass "existing_no_ancestor ($dl_plan): exit 1, no output, nothing created"
+        else
+            fail "existing_no_ancestor ($dl_plan): exit 1, no output, nothing created"
+            echo "    rc: $ex_rc out: $ex_out"
+        fi
+    done
+
+    # -C into a directory that cannot be entered: exit 2, one
+    # sdd-workspace line on stderr, nothing on stdout.
+    if [[ "$(id -u)" -eq 0 ]]; then
+        echo "  [SKIP] unenterable_c_dir_refused: root can enter a mode-000 directory"
+    else
+        mkdir "$TEST_ROOT/locked"
+        chmod 000 "$TEST_ROOT/locked"
+        ex_rc=0
+        ex_out="$("$SDD_SCRIPTS/sdd-workspace" -C "$TEST_ROOT/locked" plan.md 2>"$TEST_ROOT/locked.err")" || ex_rc=$?
+        chmod 755 "$TEST_ROOT/locked"
+        if [[ "$ex_rc" -eq 2 && -z "$ex_out" && "$(wc -l < "$TEST_ROOT/locked.err")" -eq 1 ]] \
+            && grep -q '^sdd-workspace: ' "$TEST_ROOT/locked.err"; then
+            pass "unenterable_c_dir_refused: exit 2 with one sdd-workspace line"
+        else
+            fail "unenterable_c_dir_refused: exit 2 with one sdd-workspace line"
+            echo "    rc: $ex_rc out: $ex_out err: $(cat "$TEST_ROOT/locked.err")"
+        fi
+    fi
+
     echo ""
     if [[ "$FAILURES" -ne 0 ]]; then
         echo "FAILED: $FAILURES assertion(s)."

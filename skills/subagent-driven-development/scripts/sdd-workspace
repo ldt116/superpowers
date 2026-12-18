@@ -37,16 +37,18 @@
 # The repository is the current directory's (see sdd-repo). -C DIR runs as
 # if started in DIR, the way git -C does: a caller working on another
 # checkout or worktree needs no `cd DIR ;` prefix, a compound that harnesses
-# cannot allowlist because DIR differs on every run (#1799). Git's
-# repository variables (GIT_DIR, GIT_INDEX_FILE, and the rest, which hooks
-# export) are cleared first, so they cannot pick another top level.
+# cannot allowlist because DIR differs on every run (#1799). A DIR that is
+# missing or cannot be entered is exit 2. Git's repository variables
+# (GIT_DIR, GIT_INDEX_FILE, and the rest, which hooks export) are cleared
+# first, so they cannot pick another top level.
 #
 # --existing is a lookup only: it prints the workspace already claimed for
-# PLAN_FILE (exit 0) or prints nothing and exits 1 when none is. It prints the
-# physical path and refuses (exit 2) when .superpowers, its sdd directory, or
-# the claimed workspace is a symlink. It never
-# creates a directory, a marker, or .superpowers, so a caller can ask once per
-# checkout whether a plan has artifacts there.
+# PLAN_FILE (exit 0) or prints nothing and exits 1 when none is, including
+# when no directory on the plan's path exists. It prints the physical path
+# and refuses (exit 2) when .superpowers, its sdd directory, or the claimed
+# workspace is a symlink. It never creates a directory, a marker, or
+# .superpowers, so a caller can ask once per checkout whether a plan has
+# artifacts there.
 #
 # Usage: sdd-workspace [-C DIR] [--existing] PLAN_FILE
 set -euo pipefail
@@ -59,7 +61,8 @@ unset $git_env
 
 if [ "${1:-}" = "-C" ]; then
   [ -d "${2:-}" ] || { echo "bad -C directory: ${2:-}" >&2; exit 2; }
-  cd "$2"
+  CDPATH='' cd -- "$2" 2>/dev/null \
+    || { echo "sdd-workspace: cannot enter -C directory: $2" >&2; exit 2; }
   shift 2
 fi
 
@@ -149,7 +152,13 @@ while [ ! -d "$probe" ]; do
   [ "$parent_probe" = "$probe" ] && break
   probe=$parent_probe
 done
-[ -d "$probe" ] || { echo "no such plan file: $plan" >&2; exit 2; }
+if [ ! -d "$probe" ]; then
+  # Not even a root exists (a drive-letter path whose drive is missing):
+  # nothing can be claimed for this plan.
+  ! $existing || exit 1
+  echo "no such plan file: $plan" >&2
+  exit 2
+fi
 
 probe_phys=$(CDPATH='' cd -- "$probe" && pwd -P)
 [ "$probe_phys" = "/" ] && probe_phys=""
