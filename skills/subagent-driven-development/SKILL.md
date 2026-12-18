@@ -204,14 +204,15 @@ and fix-round diffs need it.
   `bash scripts/task-brief PLAN_FILE N` by its absolute path, from the
   working tree you're executing in — it writes the plan header (whose
   Global Constraints bind every task) and the task's full text to a
-  uniquely named file and prints the path. Your dispatch contains: (1) one line on where this
-  task fits in the project; (2) the brief path, introduced as "read this
-  first — it is your requirements, with the exact values to use verbatim";
-  (3) interfaces and decisions from earlier tasks that the brief cannot
-  know; (4) your resolution of any ambiguity you noticed in the brief;
-  (5) the report-file path and report contract. Exact values (numbers,
-  magic strings, signatures, test cases) appear only in the brief. Never
-  make a subagent read the whole plan file.
+  uniquely named file and prints the path. Your dispatch contains: (1)
+  one line on where this task fits in the project; (2) the brief path,
+  introduced as "read this first — it is your requirements, with the
+  exact values to use verbatim"; (3) interfaces and decisions from
+  earlier tasks that the brief cannot know; (4) your resolution of any
+  ambiguity you noticed in the brief; (5) the report-file path and report
+  contract. Exact values (numbers, magic strings, signatures, test cases)
+  appear only in the brief. Never make a subagent read the whole plan
+  file.
 - **Report file:** name the implementer's report file after the brief
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and
@@ -260,13 +261,14 @@ required. Implementer self-review never replaces the task review; both are
 needed.
 
 - Hand the reviewer its diff as a file: run this skill's
-  `bash scripts/review-package PLAN_FILE BASE HEAD` by its absolute path, from
-  the working tree you're executing in, and pass the reviewer the file path
-  it prints (or, without bash: `git log`, `git diff --stat`,
-  and `git diff -U10` for the range, redirected to one uniquely named
-  file). The output never enters your own context. Use the BASE you recorded before dispatching the implementer —
-  never `HEAD~1`, which silently truncates multi-commit tasks. Never
-  dispatch a task reviewer without a diff file.
+  `bash scripts/review-package PLAN_FILE BASE HEAD` by its absolute path,
+  from the working tree you're executing in, and pass the reviewer the
+  file path it prints (or, without bash: `git log`, `git diff --stat`, and
+  `git diff -U10` for the range, redirected to one uniquely named file).
+  The output never enters your own context. Use the BASE you recorded
+  before dispatching the implementer — never `HEAD~1`, which silently
+  truncates multi-commit tasks. Never dispatch a task reviewer without a
+  diff file.
 - **Reviewer inputs:** the task reviewer gets three paths — the same brief
   file, the report file, and the review package — plus the global
   constraints that bind the task.
