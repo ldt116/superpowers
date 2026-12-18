@@ -861,11 +861,73 @@ test_old_git_quoted_path_refused() {
     expect_stderr_has "$name" "cannot parse"
 }
 
+# make_cut_git: $CUT_GIT_DIR/git cuts `git worktree list -z` short: it
+# prints the first record only, then exits 1. CUT_GIT_AFTER=N lets the
+# first N such runs through whole, counting runs in $CUT_GIT_COUNT.
+CUT_GIT_DIR=""
+make_cut_git() {
+    CUT_GIT_DIR="$TEST_ROOT/cut-git"
+    CUT_GIT_REAL=$(command -v git)
+    export CUT_GIT_REAL
+    mkdir -p "$CUT_GIT_DIR"
+    cat > "$CUT_GIT_DIR/git" <<'EOF'
+#!/usr/bin/env bash
+wl=false z=false
+for a in "$@"; do
+    case "$a" in worktree) wl=true ;; -z) z=true ;; esac
+done
+if $wl && $z; then
+    n=$(( $(cat "$CUT_GIT_COUNT" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$CUT_GIT_COUNT"
+    if [ "$n" -gt "${CUT_GIT_AFTER:-0}" ]; then
+        while IFS= read -r -d '' f; do
+            printf '%s\0' "$f"
+            [ -n "$f" ] || break
+        done < <("$CUT_GIT_REAL" "$@")
+        exit 1
+    fi
+fi
+exec "$CUT_GIT_REAL" "$@"
+EOF
+    chmod +x "$CUT_GIT_DIR/git"
+}
+
+# expect_fixture_cleanup NAME: the old_git_fixture outcome. The linked
+# worktree's workspace is deleted and its plan keeps the shared spec.
+expect_fixture_cleanup() {
+    expect_rc "$1" 0
+    expect_lines "$1" "deleted: " "deleted: $PLAN
+deleted: $WS
+deleted: $WT_WS"
+    expect_exists "$1" "$SPEC" "$WT/.superpowers/plans/q.md"
+}
+
+test_worktree_list_cut_short_not_trusted() {
+    # Every -z run is cut short after the main worktree and fails: its
+    # entries are not used, so the linked worktree still counts.
+    local name=worktree_list_cut_short_not_trusted
+    old_git_fixture "$name"
+    CUT_GIT_COUNT="$TEST_ROOT/$name.count" PATH="$CUT_GIT_DIR:$PATH" \
+        run_pc -C "$REPO" --yes "$PLAN"
+    expect_fixture_cleanup "$name"
+}
+
+test_worktree_list_later_run_cut_short() {
+    # The first -z run is whole and every later one is cut short: the
+    # listing is read from one run, never a second unchecked one.
+    local name=worktree_list_later_run_cut_short
+    old_git_fixture "$name"
+    CUT_GIT_AFTER=1 CUT_GIT_COUNT="$TEST_ROOT/$name.count" PATH="$CUT_GIT_DIR:$PATH" \
+        run_pc -C "$REPO" --yes "$PLAN"
+    expect_fixture_cleanup "$name"
+}
+
 main() {
     echo "=== Test: plan-cleanup ==="
     TEST_ROOT="$(cd "$(mktemp -d)" && pwd -P)"
     trap cleanup EXIT
     make_old_git
+    make_cut_git
 
     test_usage_errors
     test_dry_run_lists_without_deleting
@@ -907,6 +969,8 @@ main() {
     test_old_git_newline_path_refused
     test_old_git_forged_record_refused
     test_old_git_quoted_path_refused
+    test_worktree_list_cut_short_not_trusted
+    test_worktree_list_later_run_cut_short
 
     echo ""
     if [[ "$FAILURES" -eq 0 ]]; then

@@ -16,10 +16,11 @@
 # Any other existing entry (prunable, a broken .git, another repository) is
 # skipped: never a source of deletion candidates or orphans, but its
 # .superpowers/plans still count when deciding whether a spec is shared.
-# Git before 2.36 has no `worktree list -z`; its newline format is parsed
-# strictly, and output it cannot parse unambiguously (a path with a newline
-# or in quotes, records that do not match the registered worktrees) is
-# exit 2. A checkout's .superpowers counts only when it is a real
+# The entries come from one `git worktree list -z` run that exits 0. When
+# it does not (git before 2.36 has no -z), the newline format is parsed
+# strictly, and a failing run or output it cannot parse unambiguously (a
+# path with a newline or in quotes, records that do not match the
+# registered worktrees) is exit 2. A checkout's .superpowers counts only when it is a real
 # directory, not a symlink. All comparisons use physical paths, so a
 # relative, `..`, or symlinked spelling of the plan names the same files in
 # the dry run and with --yes. A plan, spec, or workspace path containing a
@@ -220,21 +221,27 @@ parse_newline_listing() {
 }
 
 entries=()  # the non-bare paths `git worktree list` names
-if git worktree list --porcelain -z >/dev/null 2>&1; then
-  path=""
-  while IFS= read -r -d '' line; do
-    case "$line" in
-      "worktree "*) path=${line#worktree } ;;
-      bare) path="" ;;
-      "")
-        [ -z "$path" ] || entries+=("$path")
-        path=""
-        ;;
-    esac
-  done < <(git worktree list --porcelain -z)
+# One run of `git worktree list -z`, read with its exit status appended as a
+# last field: NULs cannot sit in a shell variable, and a process
+# substitution's status is otherwise lost, so a run that failed or was cut
+# short would silently drop worktrees. Only a run that exited 0 is used.
+z_status="" path=""
+while IFS= read -r -d '' line; do
+  case "$line" in
+    "worktree "*) path=${line#worktree } ;;
+    bare) path="" ;;
+    "")
+      [ -z "$path" ] || entries+=("$path")
+      path=""
+      ;;
+    "status "*) z_status=${line#status } ;;
+  esac
+done < <(set +e; git worktree list --porcelain -z 2>/dev/null; printf 'status %s\0' "$?")
+if [ "$z_status" = 0 ]; then
   [ -z "$path" ] || entries+=("$path")
 else
-  # git before 2.36 has no -z.
+  # git before 2.36 has no -z; a failed -z run is retried the same way.
+  entries=()
   listing=$(git worktree list --porcelain && printf x) || die "git worktree list failed"
   parse_newline_listing "${listing%x}" \
     || die "cannot parse \`git worktree list --porcelain\` output unambiguously"
