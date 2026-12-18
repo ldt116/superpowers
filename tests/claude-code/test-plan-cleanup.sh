@@ -632,6 +632,42 @@ test_foreign_repo_entry_skipped() {
     fi
 }
 
+test_git_env_foreign_repo_entry_skipped() {
+    # Git hooks export GIT_DIR. With it set, git would resolve every
+    # existing worktree entry to itself and to this repository's common
+    # directory, so the foreign repository below would pass as a checkout.
+    local name=git_env_foreign_repo_entry_skipped
+    new_repo "$name"
+    standard_plan
+    local wt="$CASE_DIR/wt" foreign_ws
+    new_worktree "$wt"
+    rm -rf "$wt"
+    git init -q -b main "$wt"
+    foreign_ws=$(claim "$wt" "$PLAN")
+    GIT_DIR="$REPO/.git" run_pc -C "$REPO" "$PLAN"
+    expect_rc "$name (dry run)" 0
+    if grep -qF "$wt/" "$OUT"; then
+        fail "$name: nothing under the foreign repository is listed"
+    else
+        pass "$name: nothing under the foreign repository is listed"
+    fi
+    GIT_DIR="$REPO/.git" expect_standard_cleanup "$name"
+    expect_exists "$name" "$foreign_ws"
+}
+
+test_git_env_index_tracked_plan_refused() {
+    # An exported GIT_INDEX_FILE naming an empty index must not make a
+    # tracked plan read as untracked.
+    local name=git_env_index_tracked_plan_refused
+    new_repo "$name"
+    standard_plan
+    git -C "$REPO" add -f "$PLAN"
+    git -C "$REPO" commit -q -m "track plan"
+    GIT_INDEX_FILE="$TEST_ROOT/$name.empty-index" \
+        expect_refused "$name" "$(snapshot)" "$REPO" "$PLAN"
+    expect_stderr_has "$name" "is tracked by git"
+}
+
 test_nested_non_checkout_entry_skipped() {
     # A worktree inside the main checkout loses its .git: git now resolves
     # the directory to the main checkout, so it is not a checkout itself.
@@ -860,6 +896,8 @@ main() {
     test_ls_files_error_refused
     test_missing_worktree_entry_skipped
     test_foreign_repo_entry_skipped
+    test_git_env_foreign_repo_entry_skipped
+    test_git_env_index_tracked_plan_refused
     test_nested_non_checkout_entry_skipped
     test_non_checkout_entry_keeps_shared_spec
     test_unlistable_skipped_plans_keep_spec

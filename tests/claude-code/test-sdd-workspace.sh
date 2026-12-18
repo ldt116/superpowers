@@ -1818,6 +1818,32 @@ PLAN
         fi
     done
 
+    # Git hooks export GIT_DIR: the repository is still the one the cwd (or
+    # -C DIR) is in. From a subdirectory with GIT_DIR exported, git would
+    # otherwise call the subdirectory the top level.
+    local ge_repo ge_ws
+    ge_repo="$TEST_ROOT/git-env"
+    git init -q -b main "$ge_repo"
+    mkdir "$ge_repo/sub"
+    printf '# P\n\n## Task 1: P\n\nP.\n' > "$ge_repo/plan.md"
+    ge_ws="$("$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo" plan.md)"
+    ex_rc=0
+    ex_out="$(GIT_DIR="$ge_repo/.git" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo/sub" --existing ../plan.md 2>&1)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 0 && "$ex_out" == "$ge_ws" ]]; then
+        pass "git_dir_env_ignored: --existing finds the workspace claimed without GIT_DIR"
+    else
+        fail "git_dir_env_ignored: --existing finds the workspace claimed without GIT_DIR"
+        echo "    rc: $ex_rc out: $ex_out want: $ge_ws"
+    fi
+    ex_rc=0
+    ex_out="$(GIT_DIR="$ge_repo/.git" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo/sub" ../plan.md 2>&1)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 0 && "$ex_out" == "$ge_ws" && ! -e "$ge_repo/sub/.superpowers" ]]; then
+        pass "git_dir_env_ignored: claims the same workspace, nothing under the subdirectory"
+    else
+        fail "git_dir_env_ignored: claims the same workspace, nothing under the subdirectory"
+        echo "    rc: $ex_rc out: $ex_out want: $ge_ws"
+    fi
+
     echo ""
     if [[ "$FAILURES" -ne 0 ]]; then
         echo "FAILED: $FAILURES assertion(s)."

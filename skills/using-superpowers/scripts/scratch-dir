@@ -16,7 +16,9 @@
 # five subdirectories is not ignored (for example a partial .gitignore); or
 # an argument is unknown.
 #
-# -C DIR runs as if started in DIR, the way git -C does.
+# -C DIR runs as if started in DIR, the way git -C does. The repository is
+# always the one that directory is in: git's repository variables (GIT_DIR,
+# GIT_INDEX_FILE, and the rest, which hooks export) are cleared first.
 #
 # Usage: scratch-dir [-C DIR]
 set -euo pipefail
@@ -25,6 +27,11 @@ die() {
   echo "scratch-dir: $1" >&2
   exit 2
 }
+
+git_env=$(git rev-parse --local-env-vars 2>/dev/null) \
+  || die "cannot list git's repository environment variables"
+# shellcheck disable=SC2086 # one variable name per line
+unset $git_env
 
 while [ $# -gt 0 ]; do
   case "$1" in

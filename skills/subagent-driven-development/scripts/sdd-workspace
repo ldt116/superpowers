@@ -37,7 +37,9 @@
 # The repository is the current directory's (see sdd-repo). -C DIR runs as
 # if started in DIR, the way git -C does: a caller working on another
 # checkout or worktree needs no `cd DIR ;` prefix, a compound that harnesses
-# cannot allowlist because DIR differs on every run (#1799).
+# cannot allowlist because DIR differs on every run (#1799). Git's
+# repository variables (GIT_DIR, GIT_INDEX_FILE, and the rest, which hooks
+# export) are cleared first, so they cannot pick another top level.
 #
 # --existing is a lookup only: it prints the workspace already claimed for
 # PLAN_FILE (exit 0) or prints nothing and exits 1 when none is. It prints the
@@ -50,6 +52,11 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+git_env=$(git rev-parse --local-env-vars 2>/dev/null) \
+  || { echo "sdd-workspace: cannot list git's repository environment variables" >&2; exit 2; }
+# shellcheck disable=SC2086 # one variable name per line
+unset $git_env
+
 if [ "${1:-}" = "-C" ]; then
   [ -d "${2:-}" ] || { echo "bad -C directory: ${2:-}" >&2; exit 2; }
   cd "$2"

@@ -187,6 +187,20 @@ run -C "$r"
 if [[ $RC -eq 2 && ! -e "$r/.superpowers/.gitignore" ]]; then pass "tracked_deleted_gitignore_not_recreated"
 else fail "tracked_deleted_gitignore_not_recreated (rc=$RC)"; fi
 
+# git_env_ignored: hooks export GIT_DIR (and may export GIT_INDEX_FILE);
+# the repository is still the one -C DIR (or the cwd) is in, and its real
+# index decides what is tracked.
+r="$(new_repo)"; mkdir "$r/sub"
+GIT_DIR="$r/.git" run -C "$r/sub"
+want="$(spell "$(cd "$r" && pwd -P)/.superpowers")"
+if [[ $RC -eq 0 && "$OUT" == "$want" && ! -e "$r/sub/.superpowers" ]]; then pass "git_dir_env_ignored"
+else fail "git_dir_env_ignored (rc=$RC out='$OUT' err='$ERR')"; fi
+r="$(new_repo)"
+mkdir -p "$r/.superpowers/plans"; echo x > "$r/.superpowers/plans/x.md"
+git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked
+GIT_INDEX_FILE="$(dirname "$r")/empty-index" run -C "$r"
+expect_refused "git_index_env_ignored"
+
 # removed_flags
 r="$(new_repo)"
 run -C "$r" --root

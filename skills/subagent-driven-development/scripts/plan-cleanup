@@ -49,7 +49,9 @@
 # on verified non-empty absolute paths only, never a glob.
 #
 # -C DIR runs as if started in DIR, as in sdd-workspace; a DIR that is
-# missing or cannot be entered is exit 2.
+# missing or cannot be entered is exit 2. The repository is always the one
+# that directory is in: git's repository variables (GIT_DIR and the rest,
+# which hooks export) are cleared first.
 #
 # Usage: plan-cleanup [-C DIR] [--yes] PLAN_FILE
 set -euo pipefail
@@ -61,6 +63,16 @@ die() {
   echo "plan-cleanup: $1" >&2
   exit 2
 }
+
+# Git hooks and `git -c` export repository variables (GIT_DIR,
+# GIT_INDEX_FILE, ...) that make git answer about their repository instead
+# of the directory each check names: every worktree entry would prove to be
+# a checkout, and one index would decide what is tracked in all of them.
+# Clear every variable git itself lists as repository-local.
+git_env=$(git rev-parse --local-env-vars 2>/dev/null) \
+  || die "cannot list git's repository environment variables"
+# shellcheck disable=SC2086 # one variable name per line
+unset $git_env
 
 usage="usage: plan-cleanup [-C DIR] [--yes] PLAN_FILE"
 yes=false
