@@ -205,6 +205,15 @@ git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked
 GIT_INDEX_FILE="$(dirname "$r")/empty-index" run -C "$r"
 expect_refused "git_index_env_ignored"
 
+# ls_files_error_refused: a git error while checking for tracked entries
+# (here a corrupt index) refuses with one line and writes nothing.
+r="$(new_repo)"
+printf 'garbage' > "$r/.git/index"
+run -C "$r"
+if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == "scratch-dir: "* && "$ERR" != *$'\n'* \
+    && ! -e "$r/.superpowers" ]]; then pass "ls_files_error_refused"
+else fail "ls_files_error_refused (rc=$RC out='$OUT' err='$ERR' superpowers=$([[ -e "$r/.superpowers" ]] && echo created || echo absent))"; fi
+
 # removed_flags
 r="$(new_repo)"
 run -C "$r" --root

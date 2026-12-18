@@ -12,9 +12,9 @@
 # Fails closed, exit 2 with a one-line stderr message and empty stdout, when:
 # not inside a git work tree; -C names a missing directory; .superpowers is a
 # symlink, not a directory, or not owned by you; any of its five
-# subdirectories is a symlink; it has tracked entries; a probe path in each of the
-# five subdirectories is not ignored (for example a partial .gitignore); or
-# an argument is unknown.
+# subdirectories is a symlink; it has tracked entries, or git cannot list
+# them; a probe path in each of the five subdirectories is not ignored (for
+# example a partial .gitignore); or an argument is unknown.
 #
 # -C DIR runs as if started in DIR, the way git -C does. The repository is
 # always the one that directory is in: git's repository variables (GIT_DIR,
@@ -54,8 +54,11 @@ out="$toplevel/.superpowers"
 # Every refusal that does not need the ignore file runs before anything is
 # created or written, so a refusal leaves the work tree exactly as found.
 # A tracked entry means this project commits under .superpowers/, and
-# check-ignore would pass for paths whose parents are tracked.
-[ -z "$(git -C "$toplevel" ls-files -- .superpowers)" ] \
+# check-ignore would pass for paths whose parents are tracked. A git error
+# (a corrupt index, say) is a refusal, not "nothing tracked".
+tracked=$(git -C "$toplevel" ls-files -- .superpowers 2>/dev/null) \
+  || die "git ls-files failed in $toplevel"
+[ -z "$tracked" ] \
   || die "$out has tracked entries (untrack them or use another location)"
 
 if [ -e "$out" ] || [ -L "$out" ]; then
