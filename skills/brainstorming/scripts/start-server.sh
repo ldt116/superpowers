@@ -11,7 +11,8 @@
 #                         directory from using-superpowers/scripts/scratch-dir).
 #                         Files persist after server stops. A path outside any
 #                         git repo is treated as no project: the session goes
-#                         to /tmp/brainstorm-<id> and is deleted on stop.
+#                         to a private /tmp/brainstorm-XXXXXXXXXX (mktemp -d)
+#                         and is deleted on stop.
 #   --host <bind-host>    Host/interface to bind (default: 127.0.0.1).
 #                         Use 0.0.0.0 in remote/containerized environments.
 #   --url-host <host>     Hostname shown in returned URL JSON.
@@ -199,7 +200,16 @@ if [[ -n "$PROJECT_DIR" ]]; then
   fi
 fi
 if [[ -z "$PROJECT_DIR" ]]; then
-  SESSION_DIR="/tmp/brainstorm-${SESSION_ID}"
+  # Shared /tmp: a predictable name would let another local user pre-create
+  # the dir and read the token written into it. mktemp -d picks a random
+  # name, creates it mode 700, and fails rather than reuse an existing path.
+  # Always /tmp (not $TMPDIR): stop-server deletes only brainstorm-* dirs
+  # whose physical parent is /tmp.
+  if ! SESSION_DIR="$(mktemp -d /tmp/brainstorm-XXXXXXXXXX 2>/dev/null)" \
+      || [[ -z "$SESSION_DIR" || -L "$SESSION_DIR" || ! -d "$SESSION_DIR" || ! -O "$SESSION_DIR" ]]; then
+    echo "{\"error\": \"Cannot create a private session directory under /tmp\"}"
+    exit 1
+  fi
 fi
 
 STATE_DIR="${SESSION_DIR}/state"

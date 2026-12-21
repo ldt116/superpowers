@@ -3,7 +3,7 @@
 # Usage: stop-server.sh <session_dir>
 #
 # Kills the server process. Only deletes the session directory when it is
-# a no-project session (ephemeral): brainstorm-<id> whose physical parent is
+# a no-project session (ephemeral): brainstorm-XXXXXXXXXX (mktemp -d) whose physical parent is
 # the physical /tmp. Project sessions under <repo>/.superpowers/brainstorm/
 # are kept so mockups can be reviewed later.
 
