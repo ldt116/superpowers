@@ -22,7 +22,7 @@ plan's specs, plan file, or SDD workspaces.
   now destroys the workspace.
 - `scratch-dir` exits 2 on a symlinked, foreign-owned, or non-directory
   `.superpowers`, symlinked subdirs, tracked entries, non-ignored probe
-  paths, or when not in a repo.
+  paths, an exported `GIT_DIR` or `GIT_WORK_TREE`, or when not in a repo.
 - `sdd-workspace` gains a lookup-only `--existing` mode.
 - Brainstorm project sessions live under `.superpowers/brainstorm/` and
   persist; no-project sessions go to `/tmp/brainstorm-<id>` and are
@@ -36,10 +36,10 @@ plan's specs, plan file, or SDD workspaces.
   checkout's `.superpowers/plans/`, a symlinked `.superpowers`, `sdd/`,
   or workspace in any checkout, a tracked file (a tracked spec or tracked
   workspace content included), a newline path, a failed
-  `sdd-workspace --existing` check, a failed git command, a missing or
-  unenterable `-C` directory, or `git worktree list` output it cannot
-  parse unambiguously (git before 2.36 falls back to strict newline
-  parsing). A symlinked or out-of-tree spec is skipped, neither
+  `sdd-workspace --existing` check, a failed git command, an exported
+  `GIT_DIR` or `GIT_WORK_TREE`, a missing or unenterable `-C` directory,
+  or `git worktree list` output it cannot parse unambiguously (git before
+  2.36 falls back to strict newline parsing). A symlinked or out-of-tree spec is skipped, neither
   deleted nor a refusal. Worktree entries that are not checkouts of this
   repository are skipped: never a deletion source, but their plans still
   count for spec sharing. A spec another plan also names, or that a plans
