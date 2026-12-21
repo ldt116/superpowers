@@ -1,5 +1,21 @@
 # Superpowers Release Notes
 
+## v7.1.0.3 (2026-12-21)
+
+Security fix for v7.1.0.2. All declared version fields bumped to `7.1.0.3`.
+
+- **No-project brainstorm sessions are private again.** v7.1.0.2 moved the
+  no-project fallback from the per-user mode-700 scratch root to
+  `/tmp/brainstorm-<pid>-<epoch>`: a predictable name in shared `/tmp`.
+  Another local user could pre-create it and read the server token written
+  there. `start-server.sh` now creates it with `mktemp -d
+  /tmp/brainstorm-XXXXXXXXXX` (random name, mode 700, never reuses an existing
+  path) and refuses with a JSON error and exit 1 if that fails or the result is
+  not an owned, non-symlink directory. `stop-server.sh`'s deletion guard is
+  unchanged (a `brainstorm-*` dir whose physical parent is `/tmp`).
+  `start-server.test.sh` pins the random name, the 700 mode, and the
+  mktemp-failure refusal.
+
 ## v7.1.0.2 (2026-12-17)
 
 Skill artifacts move from `/tmp/superpowers-<uid>/<project-id>/` into a

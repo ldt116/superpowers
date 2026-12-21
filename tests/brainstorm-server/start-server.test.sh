@@ -203,7 +203,34 @@ case "$brainstorm_dir" in
     fail "no --project-dir puts the session at /tmp/brainstorm-<id>" \
          "expected prefix '/tmp/brainstorm-', got: $captured" ;;
 esac
+# The no-project dir is created by mktemp -d: random suffix, owner-only.
+# A predictable name in shared /tmp lets another local user pre-create it
+# (and read the token written there).
+if [[ "$(basename "$brainstorm_dir")" =~ ^brainstorm-[A-Za-z0-9]{10}$ \
+      && -d "$brainstorm_dir" && ! -L "$brainstorm_dir" && -O "$brainstorm_dir" \
+      && "$(stat -c %a "$brainstorm_dir" 2>/dev/null || stat -f %Lp "$brainstorm_dir")" == 700 ]]; then
+  pass "no-project session dir is mktemp-random and mode 700"
+else
+  fail "no-project session dir is mktemp-random and mode 700" \
+       "dir=$brainstorm_dir mode=$(stat -c %a "$brainstorm_dir" 2>/dev/null)"
+fi
 [[ "$brainstorm_dir" == /tmp/brainstorm-* ]] && rm -rf "$brainstorm_dir"
+
+# mktemp failing leaves no session: JSON error, exit 1, nothing started.
+mkdir -p "$TEST_DIR/no-mktemp-bin"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$TEST_DIR/no-mktemp-bin/mktemp"
+chmod +x "$TEST_DIR/no-mktemp-bin/mktemp"
+out=$(
+  cd "$TEST_DIR/project" &&
+    PATH="$TEST_DIR/no-mktemp-bin:$TEST_DIR/fake-bin:$PATH" MSYSTEM="" \
+      bash "$START_SCRIPT" --foreground 2>/dev/null
+)
+status=$?
+if [[ $status -eq 1 && "$out" == '{"error": "'*'"}' && "$out" != *CAPTURED_* ]]; then
+  pass "mktemp failure for the no-project dir -> JSON error and exit 1"
+else
+  fail "mktemp failure for the no-project dir -> JSON error and exit 1" "status=$status out=$out"
+fi
 
 # --project-dir outside any git repo is treated as no project.
 nonrepo="$(mktemp -d)"
