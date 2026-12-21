@@ -17,8 +17,9 @@
 # example a partial .gitignore); or an argument is unknown.
 #
 # -C DIR runs as if started in DIR, the way git -C does. The repository is
-# always the one that directory is in: git's repository variables (GIT_DIR,
-# GIT_INDEX_FILE, and the rest, which hooks export) are cleared first.
+# always the one that directory is in: an exported GIT_DIR or GIT_WORK_TREE
+# (which hooks set) is refused, exit 2, and git's other repository
+# variables (GIT_INDEX_FILE and the rest) are cleared first.
 #
 # Usage: scratch-dir [-C DIR]
 set -euo pipefail
@@ -28,6 +29,11 @@ die() {
   exit 2
 }
 
+# GIT_DIR or GIT_WORK_TREE names a repository the directory does not say;
+# cleared, discovery could pick an enclosing repository instead.
+for v in GIT_DIR GIT_WORK_TREE; do
+  [ -z "${!v:-}" ] || die "$v is set (unset it and rerun from the work tree)"
+done
 git_env=$(git rev-parse --local-env-vars 2>/dev/null) \
   || die "cannot list git's repository environment variables"
 # shellcheck disable=SC2086 # one variable name per line

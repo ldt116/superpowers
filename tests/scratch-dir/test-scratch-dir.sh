@@ -191,14 +191,30 @@ run -C "$r"
 if [[ $RC -eq 2 && ! -e "$r/.superpowers/.gitignore" ]]; then pass "tracked_deleted_gitignore_not_recreated"
 else fail "tracked_deleted_gitignore_not_recreated (rc=$RC)"; fi
 
-# git_env_ignored: hooks export GIT_DIR (and may export GIT_INDEX_FILE);
-# the repository is still the one -C DIR (or the cwd) is in, and its real
-# index decides what is tracked.
+# git_env_refused: an exported GIT_DIR or GIT_WORK_TREE picks a repository
+# the directory does not say, so it is refused: exit 2, one line naming the
+# variable, nothing written. Other repository variables (GIT_INDEX_FILE,
+# which hooks also export) are cleared, so the real index decides what is
+# tracked.
+expect_env_refused() { # name var dir...
+    local name=$1 var=$2 d; shift 2
+    if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == "scratch-dir: "*"$var"*"unset"* && "$ERR" != *$'\n'* ]]; then
+        pass "$name"; else fail "$name (rc=$RC out='$OUT' err='$ERR')"; fi
+    for d in "$@"; do
+        if [[ -e "$d/.superpowers" ]]; then fail "$name: nothing written ($d/.superpowers exists)"; fi
+    done
+}
 r="$(new_repo)"; mkdir "$r/sub"
 GIT_DIR="$r/.git" run -C "$r/sub"
-want="$(spell "$(cd "$r" && pwd -P)/.superpowers")"
-if [[ $RC -eq 0 && "$OUT" == "$want" && ! -e "$r/sub/.superpowers" ]]; then pass "git_dir_env_ignored"
-else fail "git_dir_env_ignored (rc=$RC out='$OUT' err='$ERR')"; fi
+expect_env_refused "git_dir_env_refused" GIT_DIR "$r" "$r/sub"
+GIT_WORK_TREE="$r" run -C "$r/sub"
+expect_env_refused "git_work_tree_env_refused" GIT_WORK_TREE "$r" "$r/sub"
+# A separate git dir whose work tree sits inside another repository: with
+# the variables cleared, discovery would pick the enclosing repository.
+c="$(mktemp -d "$TEST_ROOT/case.XXXXXX")"
+git init -q "$c/encl"; mkdir "$c/encl/work"; git init -q --bare "$c/a.git"
+GIT_DIR="$c/a.git" GIT_WORK_TREE="$c/encl/work" run -C "$c/encl/work"
+expect_env_refused "separate_git_dir_in_enclosing_repo_refused" GIT_DIR "$c/encl" "$c/encl/work"
 r="$(new_repo)"
 mkdir -p "$r/.superpowers/plans"; echo x > "$r/.superpowers/plans/x.md"
 git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked

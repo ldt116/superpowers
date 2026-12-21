@@ -38,9 +38,10 @@
 # if started in DIR, the way git -C does: a caller working on another
 # checkout or worktree needs no `cd DIR ;` prefix, a compound that harnesses
 # cannot allowlist because DIR differs on every run (#1799). A DIR that is
-# missing or cannot be entered is exit 2. Git's repository variables
-# (GIT_DIR, GIT_INDEX_FILE, and the rest, which hooks export) are cleared
-# first, so they cannot pick another top level.
+# missing or cannot be entered is exit 2. An exported GIT_DIR or
+# GIT_WORK_TREE (which hooks set) is refused, exit 2, and git's other
+# repository variables (GIT_INDEX_FILE and the rest) are cleared first, so
+# none of them can pick another top level.
 #
 # --existing is a lookup only: it prints the workspace already claimed for
 # PLAN_FILE (exit 0) or prints nothing and exits 1 when none is, including
@@ -54,6 +55,12 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+# GIT_DIR or GIT_WORK_TREE names a repository the directory does not say;
+# cleared, discovery could pick an enclosing repository instead.
+for v in GIT_DIR GIT_WORK_TREE; do
+  [ -z "${!v:-}" ] \
+    || { echo "sdd-workspace: $v is set (unset it and rerun from the work tree)" >&2; exit 2; }
+done
 git_env=$(git rev-parse --local-env-vars 2>/dev/null) \
   || { echo "sdd-workspace: cannot list git's repository environment variables" >&2; exit 2; }
 # shellcheck disable=SC2086 # one variable name per line

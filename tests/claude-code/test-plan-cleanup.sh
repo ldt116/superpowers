@@ -632,27 +632,29 @@ test_foreign_repo_entry_skipped() {
     fi
 }
 
-test_git_env_foreign_repo_entry_skipped() {
+test_git_env_refused() {
     # Git hooks export GIT_DIR. With it set, git would resolve every
     # existing worktree entry to itself and to this repository's common
-    # directory, so the foreign repository below would pass as a checkout.
-    local name=git_env_foreign_repo_entry_skipped
+    # directory, so the foreign repository below would pass as a checkout;
+    # cleared, discovery could pick an enclosing repository instead. Either
+    # variable is refused, naming it, with nothing deleted.
+    local name=git_env_refused var
     new_repo "$name"
     standard_plan
-    local wt="$CASE_DIR/wt" foreign_ws
+    local wt="$CASE_DIR/wt"
     new_worktree "$wt"
     rm -rf "$wt"
     git init -q -b main "$wt"
-    foreign_ws=$(claim "$wt" "$PLAN")
-    GIT_DIR="$REPO/.git" run_pc -C "$REPO" "$PLAN"
-    expect_rc "$name (dry run)" 0
-    if grep -qF "$wt/" "$OUT"; then
-        fail "$name: nothing under the foreign repository is listed"
-    else
-        pass "$name: nothing under the foreign repository is listed"
-    fi
-    GIT_DIR="$REPO/.git" expect_standard_cleanup "$name"
-    expect_exists "$name" "$foreign_ws"
+    claim "$wt" "$PLAN" >/dev/null
+    local before
+    before=$(snapshot)
+    for var in GIT_DIR GIT_WORK_TREE; do
+        # Exported only around the helper runs; the fixture used plain git.
+        export "$var=$REPO/.git"
+        expect_refused "$name ($var)" "$before" "$REPO" "$PLAN"
+        unset "$var"
+        expect_stderr_has "$name ($var)" "$var is set"
+    done
 }
 
 test_git_env_index_tracked_plan_refused() {
@@ -958,7 +960,7 @@ main() {
     test_ls_files_error_refused
     test_missing_worktree_entry_skipped
     test_foreign_repo_entry_skipped
-    test_git_env_foreign_repo_entry_skipped
+    test_git_env_refused
     test_git_env_index_tracked_plan_refused
     test_nested_non_checkout_entry_skipped
     test_non_checkout_entry_keeps_shared_spec

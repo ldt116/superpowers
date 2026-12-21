@@ -55,8 +55,9 @@
 #
 # -C DIR runs as if started in DIR, as in sdd-workspace; a DIR that is
 # missing or cannot be entered is exit 2. The repository is always the one
-# that directory is in: git's repository variables (GIT_DIR and the rest,
-# which hooks export) are cleared first.
+# that directory is in: an exported GIT_DIR or GIT_WORK_TREE (which hooks
+# set) is exit 2, and git's other repository variables (GIT_INDEX_FILE and
+# the rest) are cleared first.
 #
 # Usage: plan-cleanup [-C DIR] [--yes] PLAN_FILE
 set -euo pipefail
@@ -73,7 +74,12 @@ die() {
 # GIT_INDEX_FILE, ...) that make git answer about their repository instead
 # of the directory each check names: every worktree entry would prove to be
 # a checkout, and one index would decide what is tracked in all of them.
-# Clear every variable git itself lists as repository-local.
+# GIT_DIR and GIT_WORK_TREE are refused, since cleared, discovery could pick
+# an enclosing repository; every other variable git itself lists as
+# repository-local is cleared.
+for v in GIT_DIR GIT_WORK_TREE; do
+  [ -z "${!v:-}" ] || die "$v is set (unset it and rerun from the work tree)"
+done
 git_env=$(git rev-parse --local-env-vars 2>/dev/null) \
   || die "cannot list git's repository environment variables"
 # shellcheck disable=SC2086 # one variable name per line

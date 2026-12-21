@@ -1818,30 +1818,48 @@ PLAN
         fi
     done
 
-    # Git hooks export GIT_DIR: the repository is still the one the cwd (or
-    # -C DIR) is in. From a subdirectory with GIT_DIR exported, git would
-    # otherwise call the subdirectory the top level.
-    local ge_repo ge_ws
+    # An exported GIT_DIR or GIT_WORK_TREE picks a repository the directory
+    # does not say: refused (exit 2, one line naming the variable, nothing
+    # on stdout), and nothing is created, in lookup and in normal mode.
+    local ge_repo ge_before ge_var ge_mode ge_encl
     ge_repo="$TEST_ROOT/git-env"
     git init -q -b main "$ge_repo"
     mkdir "$ge_repo/sub"
     printf '# P\n\n## Task 1: P\n\nP.\n' > "$ge_repo/plan.md"
-    ge_ws="$("$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo" plan.md)"
+    "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo" plan.md >/dev/null
+    ge_before="$(cd "$ge_repo" && find . -path ./.git -prune -o -print | LC_ALL=C sort)"
+    for ge_var in GIT_DIR GIT_WORK_TREE; do
+        for ge_mode in --existing claim; do
+            ex_rc=0
+            if [[ "$ge_mode" == claim ]]; then
+                ex_out="$(env "$ge_var=$ge_repo/.git" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo/sub" ../plan.md 2>"$TEST_ROOT/ge.err")" || ex_rc=$?
+            else
+                ex_out="$(env "$ge_var=$ge_repo/.git" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo/sub" --existing ../plan.md 2>"$TEST_ROOT/ge.err")" || ex_rc=$?
+            fi
+            if [[ "$ex_rc" -eq 2 && -z "$ex_out" && "$(wc -l < "$TEST_ROOT/ge.err")" -eq 1 ]] \
+                && grep -q "^sdd-workspace: .*$ge_var.*unset" "$TEST_ROOT/ge.err" \
+                && [[ "$(cd "$ge_repo" && find . -path ./.git -prune -o -print | LC_ALL=C sort)" == "$ge_before" ]]; then
+                pass "git_env_refused ($ge_var, $ge_mode): exit 2, one line naming it, nothing created"
+            else
+                fail "git_env_refused ($ge_var, $ge_mode): exit 2, one line naming it, nothing created"
+                echo "    rc: $ex_rc out: $ex_out err: $(cat "$TEST_ROOT/ge.err")"
+            fi
+        done
+    done
+    # A separate git dir whose work tree sits inside another repository:
+    # nothing is written in the enclosing repository.
+    ge_encl="$TEST_ROOT/ge-encl"
+    git init -q -b main "$ge_encl"
+    mkdir "$ge_encl/work"
+    git init -q --bare "$TEST_ROOT/ge-a.git"
+    printf '# P\n\n## Task 1: P\n\nP.\n' > "$ge_encl/work/plan.md"
     ex_rc=0
-    ex_out="$(GIT_DIR="$ge_repo/.git" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo/sub" --existing ../plan.md 2>&1)" || ex_rc=$?
-    if [[ "$ex_rc" -eq 0 && "$ex_out" == "$ge_ws" ]]; then
-        pass "git_dir_env_ignored: --existing finds the workspace claimed without GIT_DIR"
+    ex_out="$(GIT_DIR="$TEST_ROOT/ge-a.git" GIT_WORK_TREE="$ge_encl/work" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_encl/work" plan.md 2>/dev/null)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 2 && -z "$ex_out" && ! -e "$ge_encl/.superpowers" && ! -e "$ge_encl/work/.superpowers" ]]; then
+        pass "separate_git_dir_in_enclosing_repo_refused: nothing written"
     else
-        fail "git_dir_env_ignored: --existing finds the workspace claimed without GIT_DIR"
-        echo "    rc: $ex_rc out: $ex_out want: $ge_ws"
-    fi
-    ex_rc=0
-    ex_out="$(GIT_DIR="$ge_repo/.git" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo/sub" ../plan.md 2>&1)" || ex_rc=$?
-    if [[ "$ex_rc" -eq 0 && "$ex_out" == "$ge_ws" && ! -e "$ge_repo/sub/.superpowers" ]]; then
-        pass "git_dir_env_ignored: claims the same workspace, nothing under the subdirectory"
-    else
-        fail "git_dir_env_ignored: claims the same workspace, nothing under the subdirectory"
-        echo "    rc: $ex_rc out: $ex_out want: $ge_ws"
+        fail "separate_git_dir_in_enclosing_repo_refused: nothing written"
+        echo "    rc: $ex_rc out: $ex_out"
     fi
 
     # --existing with a drive-letter-shaped path whose every ancestor is
