@@ -4,14 +4,13 @@
 # workspaces claimed for it in any checkout of this repository. Every other
 # artifact is listed as an orphan and never touched.
 #
-# Phase 1 verifies every candidate and builds the deletion list. If any check
-# fails, a git command error included, it exits 2 with a one-line stderr
-# reason, prints no delete lines, and deletes nothing. Phase 2 prints the
-# list ("delete: <path>"); with --yes it deletes exactly those paths and
-# prints "deleted: <path>" for each. Last come "orphan: <path>" lines. A
-# deletion that fails in phase 2 stops the run with exit 1; the paths
-# already deleted were printed.
-#
+# Phase 1 verifies every candidate and builds the deletion list. If any
+# check fails, a git command error included, it exits 2 with a one-line
+# stderr reason, prints no delete lines, and deletes nothing. Phase 2
+# prints the list ("delete: <path>"); with --yes it deletes exactly those
+# paths and prints "deleted: <path>" for each. Last come "orphan: <path>"
+# lines. A deletion that fails in phase 2 stops the run with exit 1; the
+# paths already deleted were printed.#
 # Checkouts are the existing paths in `git worktree list` that git resolves
 # to themselves as the top level of this repository (same common directory).
 # Any other existing entry (prunable, a broken .git, another repository) is

@@ -215,6 +215,12 @@ c="$(mktemp -d "$TEST_ROOT/case.XXXXXX")"
 git init -q "$c/encl"; mkdir "$c/encl/work"; git init -q --bare "$c/a.git"
 GIT_DIR="$c/a.git" GIT_WORK_TREE="$c/encl/work" run -C "$c/encl/work"
 expect_env_refused "separate_git_dir_in_enclosing_repo_refused" GIT_DIR "$c/encl" "$c/encl/work"
+# Set but empty counts as unset: not refused, cleared like any other repository variable.
+r="$(new_repo)"
+want="$(spell "$(cd "$r" && pwd -P)/.superpowers")"
+GIT_DIR='' GIT_WORK_TREE='' run -C "$r"
+if [[ $RC -eq 0 && "$OUT" == "$want" ]]; then pass "empty_git_dir_env_is_unset"
+else fail "empty_git_dir_env_is_unset (rc=$RC out='$OUT' err='$ERR')"; fi
 r="$(new_repo)"
 mkdir -p "$r/.superpowers/plans"; echo x > "$r/.superpowers/plans/x.md"
 git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked
