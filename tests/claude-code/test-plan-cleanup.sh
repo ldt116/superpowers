@@ -866,6 +866,8 @@ test_old_git_quoted_path_refused() {
 # make_cut_git: $CUT_GIT_DIR/git cuts `git worktree list -z` short: it
 # prints the first record only, then exits 1. CUT_GIT_AFTER=N lets the
 # first N such runs through whole, counting runs in $CUT_GIT_COUNT.
+# CUT_GIT_EXTRA=PATH instead prints the whole listing plus a record for
+# PATH, then exits 1.
 CUT_GIT_DIR=""
 make_cut_git() {
     CUT_GIT_DIR="$TEST_ROOT/cut-git"
@@ -881,6 +883,11 @@ done
 if $wl && $z; then
     n=$(( $(cat "$CUT_GIT_COUNT" 2>/dev/null || echo 0) + 1 ))
     echo "$n" > "$CUT_GIT_COUNT"
+    if [ -n "${CUT_GIT_EXTRA:-}" ]; then
+        "$CUT_GIT_REAL" "$@"
+        printf 'worktree %s\0HEAD %040d\0detached\0\0' "$CUT_GIT_EXTRA" 0
+        exit 1
+    fi
     if [ "$n" -gt "${CUT_GIT_AFTER:-0}" ]; then
         while IFS= read -r -d '' f; do
             printf '%s\0' "$f"
@@ -922,6 +929,20 @@ test_worktree_list_later_run_cut_short() {
     CUT_GIT_AFTER=1 CUT_GIT_COUNT="$TEST_ROOT/$name.count" PATH="$CUT_GIT_DIR:$PATH" \
         run_pc -C "$REPO" --yes "$PLAN"
     expect_fixture_cleanup "$name"
+}
+
+test_failed_worktree_list_records_unused() {
+    # A failed -z run names a copy of the linked worktree, which git would
+    # resolve as a checkout of this repository. No record of a failed run
+    # is used, so the copy's workspace is never a deletion candidate.
+    local name=failed_worktree_list_records_unused
+    old_git_fixture "$name"
+    local wt2="$CASE_DIR/wt2"
+    cp -a "$WT" "$wt2"
+    CUT_GIT_EXTRA="$wt2" CUT_GIT_COUNT="$TEST_ROOT/$name.count" PATH="$CUT_GIT_DIR:$PATH" \
+        run_pc -C "$REPO" --yes "$PLAN"
+    expect_fixture_cleanup "$name"
+    expect_exists "$name" "$wt2/.superpowers/sdd/p"
 }
 
 main() {
@@ -973,6 +994,7 @@ main() {
     test_old_git_quoted_path_refused
     test_worktree_list_cut_short_not_trusted
     test_worktree_list_later_run_cut_short
+    test_failed_worktree_list_records_unused
 
     echo ""
     if [[ "$FAILURES" -eq 0 ]]; then
