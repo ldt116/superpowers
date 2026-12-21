@@ -38,7 +38,9 @@ All payloads go to files; nothing bulk-enters the chat:
 
 ```bash
 LABEL=$(date +%Y%m%d-%H%M%S)-<short-target>
-WS="$(bash <absolute path to ../using-superpowers/scripts/scratch-dir>)/reviews/$LABEL"
+SCRATCH=$(bash <absolute path to ../using-superpowers/scripts/scratch-dir>) || SCRATCH=
+: "${SCRATCH:?scratch-dir refused}"
+WS="$SCRATCH/reviews/$LABEL"
 mkdir -p "$WS"
 git diff BASE..HEAD -U10        > "$WS/package.diff"
 git diff BASE..HEAD --stat      > "$WS/package.stat"
@@ -50,7 +52,9 @@ cp CLAUDE.md "$WS/root-CLAUDE.md" 2>/dev/null || true
 ```
 
 Run `scratch-dir` by its absolute path, from the working tree you're
-executing in — the same scratch location every other skill uses.
+executing in — the same `<repo>/.superpowers` every other skill uses. If
+it refuses, the snippet stops; don't write to `/reviews`: pick a sensible
+place and say where.
 
 ### 3. Dispatch six dimension reviewers — one message, six subagents
 
@@ -96,6 +100,6 @@ no fix dispatches.
 
 ## Artifacts
 
-Everything lives under `/tmp/superpowers-<uid>/<project-id>/reviews/<label>/`:
+Everything lives under `<repo>/.superpowers/reviews/<label>/`:
 package files, six `findings-<dim>.md`, `report.md`. Machine-internal —
 never committed, never posted.

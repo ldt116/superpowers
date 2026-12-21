@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Tests for skills/using-superpowers/scripts/scratch-dir: per-user scratch
-# root creation, ownership/mode checks, project-id derivation, and migration
-# of the legacy shared /tmp/superpowers/<id> directory.
+# Tests for skills/using-superpowers/scripts/scratch-dir: it prints the
+# physical <toplevel>/.superpowers, guarantees the directory ignores itself,
+# and refuses (exit 2, empty stdout) anything it cannot make safe.
 #
-# Every case points SUPERPOWERS_SCRATCH_ROOT / SUPERPOWERS_LEGACY_SCRATCH_ROOT
-# into a temp dir. Only the default-root case touches the real
-# /tmp/superpowers-<uid>, and it removes the <id> dir it created.
+# Every case runs in a fresh `git init` repo under one mktemp dir.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -13,9 +11,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 HELPER="$REPO_ROOT/skills/using-superpowers/scripts/scratch-dir"
 
 FAILURES=0
-TEST_ROOT=""
-DEFAULT_CLEANUP=""
-DEFAULT_ROOT_CLEANUP=""
+TEST_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TEST_ROOT"' EXIT
 
 pass() { echo "  [PASS] $1"; }
 fail() {
@@ -23,451 +20,227 @@ fail() {
     FAILURES=$((FAILURES + 1))
 }
 
-cleanup() {
-    if [[ -n "$DEFAULT_CLEANUP" ]]; then
-        rm -rf "$DEFAULT_CLEANUP"
-    fi
-    if [[ -n "$DEFAULT_ROOT_CLEANUP" ]]; then
-        rmdir "$DEFAULT_ROOT_CLEANUP" 2>/dev/null || true
-    fi
-    if [[ -n "$TEST_ROOT" && -d "$TEST_ROOT" ]]; then
-        rm -rf "$TEST_ROOT"
-    fi
-}
-
 # Same spelling the helper prints: cygpath -m on Windows, plain path elsewhere.
 spell() {
     if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
 }
 
-path_id() {
-    local resolved
-    resolved="$(cd "$1" && pwd -P)"
-    printf '%s-%s\n' "$(basename "$resolved")" \
-        "$(printf %s "$resolved" | md5sum | cut -c1-6)"
+new_repo() {
+    local c d
+    c="$(mktemp -d "$TEST_ROOT/case.XXXXXX")"
+    d="$c/repo"
+    mkdir -p "$d"
+    git -C "$d" init -q
+    git -C "$d" config user.email t@example.com
+    git -C "$d" config user.name t
+    printf '%s\n' "$d"
 }
 
-# Run the helper with a per-case root/legacy pair. Captures stdout in $OUT,
-# stderr in $ERR, exit status in $RC.
-run_helper() {
-    local case_name="$1"
-    shift
-    ROOT="$TEST_ROOT/root-$case_name"
-    LEGACY="$TEST_ROOT/legacy-$case_name"
-    local errfile="$TEST_ROOT/err-$case_name"
-    RC=0
-    OUT=$(SUPERPOWERS_SCRATCH_ROOT="$ROOT" SUPERPOWERS_LEGACY_SCRATCH_ROOT="$LEGACY" \
-        bash "$HELPER" "$@" 2>"$errfile") || RC=$?
-    ERR=$(cat "$errfile")
+# Run the helper; sets OUT (stdout), ERR (stderr), RC.
+run() {
+    local errf="$TEST_ROOT/err.$$"
+    set +e
+    OUT="$(bash "$HELPER" "$@" 2>"$errf")"
+    RC=$?
+    set -e
+    ERR="$(cat "$errf")"
 }
 
-expect() {
-    local description="$1" expected="$2" actual="$3"
-    if [[ "$expected" == "$actual" ]]; then
-        pass "$description"
-    else
-        fail "$description"
-        echo "    expected: $expected"
-        echo "    actual:   $actual"
-    fi
+expect_refused() { # name
+    if [[ $RC -eq 2 && -z "$OUT" && -n "$ERR" ]]; then pass "$1"; else
+        fail "$1 (rc=$RC out='$OUT' err='$ERR')"; fi
 }
 
-expect_refusal() {
-    local description="$1" before="$2" after="$3" reason="$4"
-    if [[ "$RC" == 2 && -z "$OUT" && "$ERR" == *"$reason"* && "$before" == "$after" ]]; then
-        pass "$description"
-    else
-        fail "$description"
-        echo "    rc=$RC out='$OUT' err='$ERR'"
-        echo "    before: $before"
-        echo "    after:  $after"
-    fi
-}
+echo "scratch-dir tests"
 
-main() {
-    echo "=== Test: scratch-dir helper ==="
+# prints_repo_superpowers
+r="$(new_repo)"
+run -C "$r"
+want="$(spell "$(cd "$r" && pwd -P)/.superpowers")"
+if [[ $RC -eq 0 && "$OUT" == "$want" && "$(cat "$r/.superpowers/.gitignore")" == '*' ]]; then
+    pass "prints_repo_superpowers"
+else fail "prints_repo_superpowers (rc=$RC out='$OUT' want='$want')"; fi
 
-    TEST_ROOT="$(mktemp -d)"
-    trap cleanup EXIT
+# status_stays_clean
+mkdir -p "$r/.superpowers/plans"; echo x > "$r/.superpowers/plans/x.md"
+git -C "$r" add -A
+if [[ -z "$(git -C "$r" status --porcelain -uall)" && -z "$(git -C "$r" diff --cached --name-only)" ]]; then
+    pass "status_stays_clean"
+else fail "status_stays_clean"; fi
 
-    git init -q -b main "$TEST_ROOT/my repo"
-    local repo
-    repo="$(cd "$TEST_ROOT/my repo" && git rev-parse --show-toplevel)"
-    mkdir "$repo/sub"
-    local id
-    id="$(path_id "$repo")"
+# existing_gitignore_kept
+r="$(new_repo)"
+mkdir "$r/.superpowers"; printf '*\n# mine\n' > "$r/.superpowers/.gitignore"
+run -C "$r"
+if [[ $RC -eq 0 && "$(cat "$r/.superpowers/.gitignore")" == $'*\n# mine' ]]; then
+    pass "existing_gitignore_kept"
+else fail "existing_gitignore_kept (rc=$RC)"; fi
 
-    # A directory owned by someone else, for the ownership checks: / when not
-    # root; as root, a dir chowned to nobody. None on Windows.
-    FOREIGN_DIR=""
-    case "$(uname -s)" in
-        MSYS*|MINGW*|CYGWIN*) ;;
-        *)
-            if [[ "$(id -u)" == 0 ]]; then
-                FOREIGN_DIR="$TEST_ROOT/foreign"
-                mkdir -m 700 "$FOREIGN_DIR"
-                chown 65534 "$FOREIGN_DIR"
-            else
-                FOREIGN_DIR=/
-            fi
-            ;;
-    esac
+# partial_gitignore_refused
+r="$(new_repo)"
+mkdir "$r/.superpowers"; printf 'plans/\n' > "$r/.superpowers/.gitignore"
+run -C "$r"
+expect_refused "partial_gitignore_refused"
 
-    # fresh root is created mode 700
-    run_helper fresh -C "$repo"
-    if [[ "$RC" == 0 && -n "$(find "$ROOT" -maxdepth 0 -perm 0700)" ]]; then
-        pass "fresh root is created mode 700"
-    else
-        fail "fresh root is created mode 700 (rc=$RC err=$ERR)"
-    fi
+# symlink_refused
+r="$(new_repo)"
+mkdir "$(dirname "$r")/elsewhere"; ln -s "$(dirname "$r")/elsewhere" "$r/.superpowers"
+run -C "$r"
+if [[ ! -e "$(dirname "$r")/elsewhere/.gitignore" ]]; then expect_refused "symlink_refused"
+else fail "symlink_refused (wrote through symlink)"; fi
 
-    # prints <root>/<basename>-<md5_6>, from a subdirectory too
-    local out_sub
-    out_sub=$(cd "$repo/sub" && SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-id" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-id" bash "$HELPER")
-    expect "prints <root>/<basename>-<md5_6> from a subdirectory" \
-        "$(spell "$TEST_ROOT/root-id/$id")" "$out_sub"
-    if [[ -d "$TEST_ROOT/root-id/$id" ]]; then
-        pass "the project directory exists after the call"
-    else
-        fail "the project directory exists after the call"
-    fi
+# file_refused
+r="$(new_repo)"
+echo x > "$r/.superpowers"
+run -C "$r"
+expect_refused "file_refused"
 
-    # -C DIR matches running from DIR
-    local from_dir via_c
-    from_dir=$(cd "$repo/sub" && SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-c" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-c" bash "$HELPER")
-    via_c=$(SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-c" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-c" bash "$HELPER" -C "$repo/sub")
-    expect "-C DIR matches running from DIR" "$from_dir" "$via_c"
+# non_repo_refused
+d="$TEST_ROOT/nonrepo"; mkdir "$d"
+run -C "$d"
+if [[ ! -e "$d/.superpowers" ]]; then expect_refused "non_repo_refused"
+else fail "non_repo_refused (created .superpowers)"; fi
 
-    # bad -C directory
-    run_helper badc -C "$TEST_ROOT/does-not-exist"
-    if [[ "$RC" == 2 && -z "$OUT" && "$ERR" == "bad -C directory: $TEST_ROOT/does-not-exist" ]]; then
-        pass "missing -C directory exits 2 with the message"
-    else
-        fail "missing -C directory exits 2 with the message (rc=$RC err=$ERR)"
-    fi
+# missing -C dir
+run -C "$TEST_ROOT/does-not-exist"
+expect_refused "missing_dash_C_refused"
 
-    # non-repo directory uses the directory itself
-    mkdir "$TEST_ROOT/plain dir"
-    local plain_id
-    plain_id="$(path_id "$TEST_ROOT/plain dir")"
-    run_helper plain -C "$TEST_ROOT/plain dir"
-    expect "non-repo directory uses the directory itself" \
-        "$(spell "$ROOT/$plain_id")" "$OUT"
+# dash_C_from_elsewhere
+r="$(new_repo)"; mkdir "$r/sub"
+OUT="$(cd / && bash "$HELPER" -C "$r/sub")"
+want="$(spell "$(cd "$r" && pwd -P)/.superpowers")"
+if [[ "$OUT" == "$want" ]]; then pass "dash_C_from_elsewhere"
+else fail "dash_C_from_elsewhere (out='$OUT' want='$want')"; fi
 
-    # --root prints only the root
-    run_helper rootflag --root -C "$repo"
-    expect "--root prints only the root" "$(spell "$ROOT")" "$OUT"
+# worktree_scoped
+r="$(new_repo)"
+git -C "$r" commit -q --allow-empty -m init
+git -C "$r" worktree add -q "$(dirname "$r")/wt" -b wtb
+run -C "$(dirname "$r")/wt"
+want="$(spell "$(cd "$(dirname "$r")/wt" && pwd -P)/.superpowers")"
+if [[ $RC -eq 0 && "$OUT" == "$want" ]]; then pass "worktree_scoped"
+else fail "worktree_scoped (out='$OUT' want='$want')"; fi
 
-    # own pre-created 700 root is accepted
-    ROOT="$TEST_ROOT/root-own"
-    mkdir -m 700 "$ROOT"
-    run_helper own -C "$repo"
-    expect "own pre-created 700 root is accepted" "$(spell "$ROOT/$id")" "$OUT"
+# tracked_entry_refused
+r="$(new_repo)"
+mkdir -p "$r/.superpowers/plans"; echo x > "$r/.superpowers/plans/x.md"
+git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked
+run -C "$r"
+expect_refused "tracked_entry_refused"
 
-    # refuses a symlinked root; nothing is written through the link
-    mkdir -m 700 "$TEST_ROOT/link-target"
-    ln -s "$TEST_ROOT/link-target" "$TEST_ROOT/root-symlink"
-    local before after
-    before=$(find "$TEST_ROOT/link-target" | sort)
-    run_helper symlink -C "$repo"
-    after=$(find "$TEST_ROOT/link-target" | sort)
-    expect_refusal "refuses a symlinked root" "$before" "$after" "is a symlink"
+# symlinked_subdir_refused: asserts the -L check's own wording, so removing
+# that check fails here instead of being masked by the check-ignore layer.
+r="$(new_repo)"
+mkdir "$(dirname "$r")/outside"; mkdir "$r/.superpowers"
+ln -s "$(dirname "$r")/outside" "$r/.superpowers/sdd"
+run -C "$r"
+if [[ -n "$(ls -A "$(dirname "$r")/outside")" ]]; then fail "symlinked_subdir_refused (wrote through symlink)"
+elif [[ $RC -eq 2 && -z "$OUT" && "$ERR" == *"symlinked subdirectory"* && ! -e "$r/.superpowers/.gitignore" ]]; then
+    pass "symlinked_subdir_refused"
+else fail "symlinked_subdir_refused (rc=$RC out='$OUT' err='$ERR')"; fi
 
-    # refuses a regular file as root
-    : > "$TEST_ROOT/root-file"
-    before=$(ls -la "$TEST_ROOT/root-file")
-    run_helper file -C "$repo"
-    after=$(ls -la "$TEST_ROOT/root-file")
-    expect_refusal "refuses a regular file as root" "$before" "$after" "is not a directory"
-
-    # refuses a root with mode 755; no entries, mode untouched
-    mkdir "$TEST_ROOT/root-mode"
-    chmod 755 "$TEST_ROOT/root-mode"
-    before=$(find "$TEST_ROOT/root-mode" -printf '%p %m\n' | sort)
-    run_helper mode -C "$repo"
-    after=$(find "$TEST_ROOT/root-mode" -printf '%p %m\n' | sort)
-    expect_refusal "refuses a root with mode 755" "$before" "$after" "must be mode 700"
-
-    # refuses a real directory owned by someone else: / when not root, a
-    # chowned mode-700 dir when root; Windows has no uid ownership to fake
-    if [[ -n "$FOREIGN_DIR" ]]; then
-        RC=0
-        OUT=$(SUPERPOWERS_SCRATCH_ROOT="$FOREIGN_DIR" SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-foreign" \
-            bash "$HELPER" -C "$repo" 2>"$TEST_ROOT/err-foreign") || RC=$?
-        ERR=$(cat "$TEST_ROOT/err-foreign")
-        expect_refusal "refuses a root owned by someone else" "-" "-" "is not owned by you"
-    fi
-
-    # refuses a relative root; nothing is created under the working directory
-    mkdir "$TEST_ROOT/cwd"
-    RC=0
-    OUT=$(cd "$TEST_ROOT/cwd" && SUPERPOWERS_SCRATCH_ROOT="rel-root" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-rel" bash "$HELPER" -C "$repo" 2>"$TEST_ROOT/err-rel") || RC=$?
-    ERR=$(cat "$TEST_ROOT/err-rel")
-    expect_refusal "refuses a relative root" "" "$(ls -A "$TEST_ROOT/cwd")" "scratch root rel-root is not an absolute path"
-
-    # -C resolves a relative DIR as given, whatever CDPATH holds
-    mkdir -p "$TEST_ROOT/cdp/sub" "$TEST_ROOT/sub"
-    local cdp_out
-    cdp_out=$(cd "$TEST_ROOT" && CDPATH="$TEST_ROOT/cdp" SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-cdp" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-cdp" bash "$HELPER" -C sub 2>&1) || true
-    expect "-C ignores CDPATH" \
-        "$(spell "$TEST_ROOT/root-cdp/$(path_id "$TEST_ROOT/sub")")" "$cdp_out"
-
-    # on MSYS/MINGW/CYGWIN only the mode check is skipped (noacl mounts fake
-    # modes); a stub uname on PATH stands in for the platform
-    mkdir "$TEST_ROOT/fakebin"
-    printf '#!/bin/sh\necho MINGW64_NT-10.0\n' > "$TEST_ROOT/fakebin/uname"
-    chmod +x "$TEST_ROOT/fakebin/uname"
-    mkdir "$TEST_ROOT/root-win"
-    chmod 755 "$TEST_ROOT/root-win"
-    local win_out
-    win_out=$(PATH="$TEST_ROOT/fakebin:$PATH" SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-win" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-win" bash "$HELPER" -C "$repo") || true
-    expect "MSYS-like platform accepts a root that reads back mode 755" \
-        "$(spell "$TEST_ROOT/root-win/$id")" "$win_out"
-    mkdir -m 700 "$TEST_ROOT/winlink-target"
-    ln -s "$TEST_ROOT/winlink-target" "$TEST_ROOT/root-winlink"
-    local win_rc=0
-    win_out=$(PATH="$TEST_ROOT/fakebin:$PATH" SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-winlink" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-win" bash "$HELPER" -C "$repo" 2>/dev/null) || win_rc=$?
-    if [[ "$win_rc" == 2 && -z "$win_out" ]]; then
-        pass "MSYS-like platform still refuses a symlinked root"
-    else
-        fail "MSYS-like platform still refuses a symlinked root (rc=$win_rc)"
-    fi
-
-    # migrates own legacy dir
-    mkdir -p "$TEST_ROOT/legacy-migrate/$id/plans"
-    echo plan > "$TEST_ROOT/legacy-migrate/$id/plans/p.md"
-    run_helper migrate -C "$repo"
-    if [[ "$RC" == 0 && -f "$ROOT/$id/plans/p.md" && -L "$LEGACY/$id" \
-        && "$(readlink "$LEGACY/$id")" == "$ROOT/$id" ]]; then
-        pass "migrates own legacy dir and leaves a symlink to the new dir"
-    else
-        fail "migrates own legacy dir and leaves a symlink to the new dir (rc=$RC err=$ERR)"
-    fi
-
-    # second call after migration is a no-op
-    local first_link second_out
-    first_link=$(readlink "$LEGACY/$id")
-    second_out=$(SUPERPOWERS_SCRATCH_ROOT="$ROOT" SUPERPOWERS_LEGACY_SCRATCH_ROOT="$LEGACY" \
-        bash "$HELPER" -C "$repo")
-    if [[ "$second_out" == "$OUT" && "$(readlink "$LEGACY/$id")" == "$first_link" \
-        && -f "$ROOT/$id/plans/p.md" ]]; then
-        pass "second call after migration is a no-op"
-    else
-        fail "second call after migration is a no-op (out=$second_out)"
-    fi
-
-    # does not migrate a symlinked legacy dir
-    mkdir -p "$TEST_ROOT/legacy-lnk" "$TEST_ROOT/elsewhere/data"
-    echo keep > "$TEST_ROOT/elsewhere/data/k"
-    ln -s "$TEST_ROOT/elsewhere" "$TEST_ROOT/legacy-lnk/$id"
-    run_helper lnk -C "$repo"
-    if [[ "$RC" == 0 && -d "$ROOT/$id" && -z "$(ls -A "$ROOT/$id")" \
-        && -L "$LEGACY/$id" && "$(readlink "$LEGACY/$id")" == "$TEST_ROOT/elsewhere" \
-        && -f "$TEST_ROOT/elsewhere/data/k" ]]; then
-        pass "does not migrate a symlinked legacy dir"
-    else
-        fail "does not migrate a symlinked legacy dir (rc=$RC err=$ERR)"
-    fi
-
-    # a root whose parent is missing is refused with a hint about the parent,
-    # not "remove it"
-    RC=0
-    OUT=$(SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/no-parent/root" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-noparent" \
-        bash "$HELPER" -C "$repo" 2>"$TEST_ROOT/err-noparent") || RC=$?
-    ERR=$(cat "$TEST_ROOT/err-noparent")
-    expect_refusal "refuses a root whose parent is missing" "" "$(ls -A "$TEST_ROOT/no-parent" 2>/dev/null)" \
-        "could not be created (does its parent directory exist?"
-
-    # losing the race to create the root falls through to the checks: a stub
-    # mkdir creates the root (mode 700) and then fails, as a lost race would
-    local real_mkdir real_mv
-    real_mkdir=$(command -v mkdir)
-    real_mv=$(command -v mv)
-    mkdir "$TEST_ROOT/racebin"
-    cat > "$TEST_ROOT/racebin/mkdir" <<EOF
-#!/bin/sh
-case "\$1" in -m) "$real_mkdir" "\$@"; exit 1 ;; esac
-exec "$real_mkdir" "\$@"
-EOF
-    chmod +x "$TEST_ROOT/racebin/mkdir"
-    RC=0
-    OUT=$(PATH="$TEST_ROOT/racebin:$PATH" SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-race" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-race" \
-        bash "$HELPER" -C "$repo" 2>"$TEST_ROOT/err-race") || RC=$?
-    expect "a lost race to create the root falls through to the checks" \
-        "0 $(spell "$TEST_ROOT/root-race/$id")" "$RC $OUT"
-
-    # two first runs racing the migration: the winner moves the legacy dir and
-    # leaves its symlink before the loser's mv runs. A stub mv plays the
-    # winner on its first call. The loser must not move the winner's symlink
-    # into the migrated dir.
-    mkdir "$TEST_ROOT/mvbin-race"
-    cat > "$TEST_ROOT/mvbin-race/mv" <<EOF
-#!/bin/sh
-if [ ! -e "$TEST_ROOT/mvbin-race/done" ]; then
-  : > "$TEST_ROOT/mvbin-race/done"
-  "$real_mv" "\$1" "\$2" && ln -s "\$2" "\$1"
+# unenterable_dash_C_refused: DIR exists but cannot be entered
+r="$(new_repo)"; mkdir "$(dirname "$r")/locked"; chmod 000 "$(dirname "$r")/locked"
+if [[ -x "$(dirname "$r")/locked" ]]; then echo "  [SKIP] unenterable_dash_C_refused (directory permissions not enforced, running as root?)"
+else
+    run -C "$(dirname "$r")/locked"
+    expect_refused "unenterable_dash_C_refused"
 fi
-exec "$real_mv" "\$@"
-EOF
-    chmod +x "$TEST_ROOT/mvbin-race/mv"
-    mkdir -p "$TEST_ROOT/legacy-mvrace/$id/plans"
-    echo plan > "$TEST_ROOT/legacy-mvrace/$id/plans/p.md"
-    RC=0
-    OUT=$(PATH="$TEST_ROOT/mvbin-race:$PATH" SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-mvrace" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-mvrace" \
-        bash "$HELPER" -C "$repo" 2>"$TEST_ROOT/err-mvrace") || RC=$?
-    ROOT="$TEST_ROOT/root-mvrace"
-    LEGACY="$TEST_ROOT/legacy-mvrace"
-    if [[ "$RC" == 0 && "$OUT" == "$(spell "$ROOT/$id")" && -f "$ROOT/$id/plans/p.md" \
-        && ! -e "$ROOT/$id/$id" && ! -L "$ROOT/$id/$id" \
-        && -L "$LEGACY/$id" && "$(readlink "$LEGACY/$id")" == "$ROOT/$id" ]]; then
-        pass "losing the migration race leaves no symlink inside the migrated dir"
-    else
-        fail "losing the migration race leaves no symlink inside the migrated dir (rc=$RC err=$(cat "$TEST_ROOT/err-mvrace"))"
-        find "$ROOT/$id" -maxdepth 1 2>&1 | sed 's/^/    /'
-    fi
+chmod 755 "$(dirname "$r")/locked"
 
-    # the legacy dir swapped for a symlink between the checks and the mv: the
-    # moved-in symlink must not become the scratch dir, and nothing is
-    # written or moved through it (the target holds an entry named <id>)
-    mkdir -p "$TEST_ROOT/mvbin-swap" "$TEST_ROOT/swap-target" "$TEST_ROOT/legacy-swap/$id"
-    cat > "$TEST_ROOT/mvbin-swap/mv" <<EOF
-#!/bin/sh
-if [ ! -e "$TEST_ROOT/mvbin-swap/done" ]; then
-  : > "$TEST_ROOT/mvbin-swap/done"
-  "$real_mv" "\$1" "\$1.orig" && ln -s "$TEST_ROOT/swap-target" "\$1"
+# dash_C_without_argument_refused: clear usage message, not an empty name
+r="$(new_repo)"
+run -C
+if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == *"usage"* && "$ERR" != *"bad -C directory"* ]]; then
+    pass "dash_C_without_argument_refused"
+else fail "dash_C_without_argument_refused (rc=$RC out='$OUT' err='$ERR')"; fi
+
+# foreign_owner_refused: a .superpowers owned by another user. Creating one
+# needs root, so the case runs only when SUPERPOWERS_TEST_SUDO=1 opts in to
+# one `sudo -n mkdir`; by default it is skipped with a SKIP line and sudo is
+# never invoked. The helper has no test-only bypass. The root-owned
+# directory is empty in a directory you own, so plain rmdir removes it.
+r="$(new_repo)"
+if [[ "${SUPERPOWERS_TEST_SUDO:-}" != 1 ]]; then
+    echo "  [SKIP] foreign_owner_refused (set SUPERPOWERS_TEST_SUDO=1 to create a root-owned directory with sudo -n)"
+elif [[ "$(id -u)" -ne 0 ]] && command -v sudo >/dev/null 2>&1 \
+    && sudo -n mkdir "$r/.superpowers" 2>/dev/null && [[ ! -O "$r/.superpowers" ]]; then
+    run -C "$r"
+    if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == *"not owned by you"* ]]; then pass "foreign_owner_refused"
+    else fail "foreign_owner_refused (rc=$RC out='$OUT' err='$ERR')"; fi
+    rmdir "$r/.superpowers"
+else
+    echo "  [SKIP] foreign_owner_refused (SUPERPOWERS_TEST_SUDO=1, but sudo -n could not create a root-owned directory)"
 fi
-exec "$real_mv" "\$@"
-EOF
-    chmod +x "$TEST_ROOT/mvbin-swap/mv"
-    : > "$TEST_ROOT/swap-target/$id"
-    before=$(ls -A "$TEST_ROOT/swap-target")
-    RC=0
-    OUT=$(PATH="$TEST_ROOT/mvbin-swap:$PATH" SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-swap" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-swap" \
-        bash "$HELPER" -C "$repo" 2>"$TEST_ROOT/err-swap") || RC=$?
-    ERR=$(cat "$TEST_ROOT/err-swap")
-    expect_refusal "refuses a legacy dir swapped for a symlink during migration" \
-        "$before" "$(ls -A "$TEST_ROOT/swap-target")" "is not a real directory owned by you"
 
-    # a legacy dir that happens to hold an entry named <id> migrates with it:
-    # only a symlink back to the migrated dir counts as a lost race
-    mkdir -p "$TEST_ROOT/legacy-selfname/$id/$id"
-    echo keep > "$TEST_ROOT/legacy-selfname/$id/$id/k"
-    run_helper selfname -C "$repo"
-    if [[ "$RC" == 0 && -f "$ROOT/$id/$id/k" && -L "$LEGACY/$id" ]]; then
-        pass "a legacy entry named <id> migrates with its dir"
-    else
-        fail "a legacy entry named <id> migrates with its dir (rc=$RC err=$ERR)"
-    fi
+# tracked_refusal_writes_nothing: no stray .superpowers/.gitignore
+r="$(new_repo)"
+mkdir -p "$r/.superpowers/plans"; echo x > "$r/.superpowers/plans/x.md"
+git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked
+run -C "$r"
+if [[ $RC -eq 2 && ! -e "$r/.superpowers/.gitignore" ]]; then pass "tracked_refusal_writes_nothing"
+else fail "tracked_refusal_writes_nothing (rc=$RC, .gitignore exists)"; fi
 
-    # a symlink planted at the emptied legacy path after the mv: the link
-    # left behind must not be created inside wherever it points
-    mkdir -p "$TEST_ROOT/mvbin-plant" "$TEST_ROOT/plant-target" "$TEST_ROOT/legacy-plant/$id"
-    cat > "$TEST_ROOT/mvbin-plant/mv" <<EOF2
-#!/bin/sh
-"$real_mv" "\$@" || exit
-ln -s "$TEST_ROOT/plant-target" "\$1"
-EOF2
-    chmod +x "$TEST_ROOT/mvbin-plant/mv"
-    RC=0
-    OUT=$(PATH="$TEST_ROOT/mvbin-plant:$PATH" SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-plant" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-plant" \
-        bash "$HELPER" -C "$repo" 2>"$TEST_ROOT/err-plant") || RC=$?
-    expect "the legacy symlink is not created through a planted symlink" \
-        "0 $(spell "$TEST_ROOT/root-plant/$id") " "$RC $OUT $(ls -A "$TEST_ROOT/plant-target")"
+# tracked_deleted_gitignore_not_recreated: a tracked .gitignore deleted from
+# the working copy stays deleted when the helper refuses.
+r="$(new_repo)"
+mkdir "$r/.superpowers"; printf '*\n' > "$r/.superpowers/.gitignore"
+git -C "$r" add -f .superpowers/.gitignore; git -C "$r" commit -q -m tracked
+rm "$r/.superpowers/.gitignore"
+run -C "$r"
+if [[ $RC -eq 2 && ! -e "$r/.superpowers/.gitignore" ]]; then pass "tracked_deleted_gitignore_not_recreated"
+else fail "tracked_deleted_gitignore_not_recreated (rc=$RC)"; fi
 
-    # the same swap, but for a real directory owned by someone else (needs
-    # root to make): it must not become the scratch dir either
-    if [[ "$(id -u)" == 0 && -n "$FOREIGN_DIR" ]]; then
-        mkdir -p "$TEST_ROOT/mvbin-fswap" "$TEST_ROOT/legacy-fswap/$id"
-        cat > "$TEST_ROOT/mvbin-fswap/mv" <<EOF2
-#!/bin/sh
-if [ ! -e "$TEST_ROOT/mvbin-fswap/done" ]; then
-  : > "$TEST_ROOT/mvbin-fswap/done"
-  "$real_mv" "\$1" "\$1.orig" && mkdir "\$1" && chown 65534 "\$1"
-fi
-exec "$real_mv" "\$@"
-EOF2
-        chmod +x "$TEST_ROOT/mvbin-fswap/mv"
-        RC=0
-        OUT=$(PATH="$TEST_ROOT/mvbin-fswap:$PATH" SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/root-fswap" \
-            SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy-fswap" \
-            bash "$HELPER" -C "$repo" 2>"$TEST_ROOT/err-fswap") || RC=$?
-        ERR=$(cat "$TEST_ROOT/err-fswap")
-        expect_refusal "refuses a legacy dir swapped for someone else's during migration" \
-            "-" "-" "is not a real directory owned by you"
-    else
-        echo "  [SKIP] refuses a legacy dir swapped for someone else's during migration (needs uid 0)"
-    fi
-
-    # a fresh project dir is mode 700 like the root
-    run_helper projmode -C "$repo"
-    if [[ "$RC" == 0 && -n "$(find "$ROOT/$id" -maxdepth 0 -perm 0700)" ]]; then
-        pass "a fresh project dir is mode 700"
-    else
-        fail "a fresh project dir is mode 700 (rc=$RC mode=$(stat -c %a "$ROOT/$id" 2>/dev/null))"
-    fi
-
-    # a symlinked legacy root is never migrated from
-    mkdir -p "$TEST_ROOT/legacy-real/$id/plans"
-    echo plan > "$TEST_ROOT/legacy-real/$id/plans/p.md"
-    ln -s "$TEST_ROOT/legacy-real" "$TEST_ROOT/legacy-lroot"
-    run_helper lroot -C "$repo"
-    if [[ "$RC" == 0 && -d "$ROOT/$id" && -z "$(ls -A "$ROOT/$id")" \
-        && -d "$TEST_ROOT/legacy-real/$id" && ! -L "$TEST_ROOT/legacy-real/$id" \
-        && -f "$TEST_ROOT/legacy-real/$id/plans/p.md" ]]; then
-        pass "a symlinked legacy root is not migrated from"
-    else
-        fail "a symlinked legacy root is not migrated from (rc=$RC err=$ERR)"
-    fi
-
-    # a legacy dir owned by someone else is not migrated (needs root to make)
-    if [[ "$(id -u)" == 0 && -n "$FOREIGN_DIR" ]]; then
-        mkdir -p "$TEST_ROOT/legacy-fdir/$id/plans"
-        chown -R 65534 "$TEST_ROOT/legacy-fdir/$id"
-        run_helper fdir -C "$repo"
-        if [[ "$RC" == 0 && -d "$ROOT/$id" && -z "$(ls -A "$ROOT/$id")" \
-            && -d "$LEGACY/$id" && ! -L "$LEGACY/$id" ]]; then
-            pass "a legacy dir owned by someone else is not migrated"
-        else
-            fail "a legacy dir owned by someone else is not migrated (rc=$RC err=$ERR)"
-        fi
-    else
-        echo "  [SKIP] a legacy dir owned by someone else is not migrated (needs uid 0)"
-    fi
-
-    # default root is /tmp/superpowers-$(id -u)
-    local default_root default_out
-    default_root="/tmp/superpowers-$(id -u)"
-    if [[ ! -e "$default_root" ]]; then
-        DEFAULT_ROOT_CLEANUP="$default_root"
-    fi
-    if [[ ! -e "$default_root/$id" ]]; then
-        DEFAULT_CLEANUP="$default_root/$id"
-    fi
-    default_out=$(env -u SUPERPOWERS_SCRATCH_ROOT -u SUPERPOWERS_LEGACY_SCRATCH_ROOT \
-        bash "$HELPER" -C "$repo") || true
-    expect "default root is /tmp/superpowers-\$(id -u)" \
-        "$(spell "$default_root/$id")" "$default_out"
-    [[ -z "$DEFAULT_CLEANUP" ]] || { rm -rf "$DEFAULT_CLEANUP"; DEFAULT_CLEANUP=""; }
-    [[ -z "$DEFAULT_ROOT_CLEANUP" ]] || { rmdir "$DEFAULT_ROOT_CLEANUP" 2>/dev/null || true; DEFAULT_ROOT_CLEANUP=""; }
-
-    echo
-    if ((FAILURES)); then
-        echo "FAILED: $FAILURES case(s)"
-        exit 1
-    fi
-    echo "All scratch-dir tests passed"
+# git_env_refused: an exported GIT_DIR or GIT_WORK_TREE picks a repository
+# the directory does not say, so it is refused: exit 2, one line naming the
+# variable, nothing written. Other repository variables (GIT_INDEX_FILE,
+# which hooks also export) are cleared, so the real index decides what is
+# tracked.
+expect_env_refused() { # name var dir...
+    local name=$1 var=$2 d; shift 2
+    if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == "scratch-dir: "*"$var"*"unset"* && "$ERR" != *$'\n'* ]]; then
+        pass "$name"; else fail "$name (rc=$RC out='$OUT' err='$ERR')"; fi
+    for d in "$@"; do
+        if [[ -e "$d/.superpowers" ]]; then fail "$name: nothing written ($d/.superpowers exists)"; fi
+    done
 }
+r="$(new_repo)"; mkdir "$r/sub"
+GIT_DIR="$r/.git" run -C "$r/sub"
+expect_env_refused "git_dir_env_refused" GIT_DIR "$r" "$r/sub"
+GIT_WORK_TREE="$r" run -C "$r/sub"
+expect_env_refused "git_work_tree_env_refused" GIT_WORK_TREE "$r" "$r/sub"
+# A separate git dir whose work tree sits inside another repository: with
+# the variables cleared, discovery would pick the enclosing repository.
+c="$(mktemp -d "$TEST_ROOT/case.XXXXXX")"
+git init -q "$c/encl"; mkdir "$c/encl/work"; git init -q --bare "$c/a.git"
+GIT_DIR="$c/a.git" GIT_WORK_TREE="$c/encl/work" run -C "$c/encl/work"
+expect_env_refused "separate_git_dir_in_enclosing_repo_refused" GIT_DIR "$c/encl" "$c/encl/work"
+# Set but empty counts as unset: not refused, cleared like any other repository variable.
+r="$(new_repo)"
+want="$(spell "$(cd "$r" && pwd -P)/.superpowers")"
+GIT_DIR='' GIT_WORK_TREE='' run -C "$r"
+if [[ $RC -eq 0 && "$OUT" == "$want" ]]; then pass "empty_git_dir_env_is_unset"
+else fail "empty_git_dir_env_is_unset (rc=$RC out='$OUT' err='$ERR')"; fi
+r="$(new_repo)"
+mkdir -p "$r/.superpowers/plans"; echo x > "$r/.superpowers/plans/x.md"
+git -C "$r" add -f .superpowers/plans/x.md; git -C "$r" commit -q -m tracked
+GIT_INDEX_FILE="$(dirname "$r")/empty-index" run -C "$r"
+expect_refused "git_index_env_ignored"
 
-main "$@"
+# ls_files_error_refused: a git error while checking for tracked entries
+# (here a corrupt index) refuses with one line and writes nothing.
+r="$(new_repo)"
+printf 'garbage' > "$r/.git/index"
+run -C "$r"
+if [[ $RC -eq 2 && -z "$OUT" && "$ERR" == "scratch-dir: "* && "$ERR" != *$'\n'* \
+    && ! -e "$r/.superpowers" ]]; then pass "ls_files_error_refused"
+else fail "ls_files_error_refused (rc=$RC out='$OUT' err='$ERR' superpowers=$([[ -e "$r/.superpowers" ]] && echo created || echo absent))"; fi
+
+# removed_flags
+r="$(new_repo)"
+run -C "$r" --root
+expect_refused "removed_flags"
+
+echo
+if [[ $FAILURES -eq 0 ]]; then echo "All scratch-dir tests passed"; else
+    echo "$FAILURES scratch-dir test(s) FAILED"; exit 1; fi

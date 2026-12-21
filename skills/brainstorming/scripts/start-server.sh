@@ -7,10 +7,11 @@
 #
 # Options:
 #   --project-dir <path>  Store session files under
-#                         <scratch-dir>/brainstorm/, the per-user scratch
-#                         directory from using-superpowers/scripts/scratch-dir
-#                         (/tmp/superpowers-<uid>/<project-id>/, outside the
-#                         repo). Files persist after server stops.
+#                         <repo>/.superpowers/brainstorm/ (the git-ignored
+#                         directory from using-superpowers/scripts/scratch-dir).
+#                         Files persist after server stops. A path outside any
+#                         git repo is treated as no project: the session goes
+#                         to /tmp/brainstorm-<id> and is deleted on stop.
 #   --host <bind-host>    Host/interface to bind (default: 127.0.0.1).
 #                         Use 0.0.0.0 in remote/containerized environments.
 #   --url-host <host>     Hostname shown in returned URL JSON.
@@ -25,7 +26,7 @@ SCRATCH_DIR_HELPER="$SCRIPT_DIR/../../using-superpowers/scripts/scratch-dir"
 
 # Run the scratch-dir helper with the given args and leave its path in
 # SCRATCH_OUT (set, not printed, so the exit below leaves this shell).
-# On failure (unsafe root) print the script's JSON error with the helper's
+# On failure (helper refusal) print the script's JSON error with the helper's
 # one-line message (JSON-escaped) and exit 1. stderr is kept apart from
 # stdout: the helper may warn there on success. When mktemp fails the
 # helper's stderr goes straight to ours (appended: reopening /dev/stderr
@@ -182,19 +183,23 @@ if [[ -n "$PROJECT_DIR" ]]; then
     echo "{\"error\": \"Cannot create or enter --project-dir\"}"
     exit 1
   fi
-  # Scratch lives outside the repo under the per-user scratch directory
-  # (<root>/<project-id>), so the repo never carries untracked brainstorm
-  # files. A failing helper (unsafe root) exits inside scratch_dir.
-  scratch_dir -C "$PROJECT_DIR"
-  scratch="$SCRATCH_OUT"
-  SESSION_DIR="${scratch}/brainstorm/${SESSION_ID}"
-  # Persist the bound port and key per project so a restart reuses them and an
-  # already-open browser tab reconnects to the same URL with a valid cookie.
-  export BRAINSTORM_PORT_FILE="${scratch}/brainstorm/.last-port"
-  export BRAINSTORM_TOKEN_FILE="${scratch}/brainstorm/.last-token"
-else
-  scratch_dir --root
-  SESSION_DIR="${SCRATCH_OUT}/brainstorm-${SESSION_ID}"
+  # Inside a git repo, sessions live under <repo>/.superpowers, which the
+  # helper keeps git-ignored. A failing helper (refusal) exits inside
+  # scratch_dir. Outside a repo there is nothing to anchor to: no project.
+  if git -C "$PROJECT_DIR" rev-parse --show-toplevel >/dev/null 2>&1; then
+    scratch_dir -C "$PROJECT_DIR"
+    scratch="$SCRATCH_OUT"
+    SESSION_DIR="${scratch}/brainstorm/${SESSION_ID}"
+    # Persist the bound port and key per project so a restart reuses them and
+    # an already-open browser tab reconnects to the same URL with a valid cookie.
+    export BRAINSTORM_PORT_FILE="${scratch}/brainstorm/.last-port"
+    export BRAINSTORM_TOKEN_FILE="${scratch}/brainstorm/.last-token"
+  else
+    PROJECT_DIR=""
+  fi
+fi
+if [[ -z "$PROJECT_DIR" ]]; then
+  SESSION_DIR="/tmp/brainstorm-${SESSION_ID}"
 fi
 
 STATE_DIR="${SESSION_DIR}/state"

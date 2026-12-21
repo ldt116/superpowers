@@ -109,22 +109,10 @@ function removeShellPath(p) {
   execFileSync('bash', ['-c', 'rm -rf "$1"', 'bash', p], { stdio: 'ignore' });
 }
 
-// start-server.sh puts session files under <scratch-root>/<project-id>/brainstorm/;
-// the scratch root (and the legacy root) are pointed into a temp dir so the
-// tests never touch the real /tmp/superpowers*.
-const TEST_ROOT = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'bs-scratch-'));
-const SCRATCH_ROOT = path.join(TEST_ROOT, 'scratch');
-const SCRATCH_ENV = {
-  SUPERPOWERS_SCRATCH_ROOT: SCRATCH_ROOT,
-  SUPERPOWERS_LEGACY_SCRATCH_ROOT: path.join(TEST_ROOT, 'legacy')
-};
-process.on('exit', () => fs.rmSync(TEST_ROOT, { recursive: true, force: true }));
-
+// start-server.sh puts session files under <repo>/.superpowers/brainstorm/;
+// the test projects are git repos so the sessions resolve there.
 function projectScratch(projectDir) {
-  // <root>/<basename>-<md5(physical path)[:6]>, the id scratch-dir computes.
-  const phys = fs.realpathSync(projectDir);
-  const md5 = require('crypto').createHash('md5').update(phys).digest('hex').slice(0, 6);
-  return path.join(SCRATCH_ROOT, `${path.basename(phys)}-${md5}`);
+  return path.join(fs.realpathSync(projectDir), '.superpowers');
 }
 
 function removeProjectScratch(projectDir) {
@@ -189,21 +177,22 @@ async function runTests() {
 
   await test('start-server.sh --idle-timeout-minutes sets the timeout', async () => {
     const dir = makeShellTempDir('bs-life');
+    execFileSync('git', ['-C', dir, 'init', '-q']);
     let info = null;
     let startProcess = null;
     let sessionDir = null;
     try {
       if (isWindowsLikeShell()) {
-        startProcess = spawn('bash', [START, '--project-dir', dir, '--idle-timeout-minutes', '5'], { env: { ...process.env, ...SCRATCH_ENV } });
+        startProcess = spawn('bash', [START, '--project-dir', dir, '--idle-timeout-minutes', '5'], { env: { ...process.env } });
         info = firstServerStarted(await waitForStartedOutput(startProcess));
       } else {
-        const out = execFileSync('bash', [START, '--project-dir', dir, '--idle-timeout-minutes', '5', '--background'], { encoding: 'utf8', env: { ...process.env, ...SCRATCH_ENV } });
+        const out = execFileSync('bash', [START, '--project-dir', dir, '--idle-timeout-minutes', '5', '--background'], { encoding: 'utf8', env: { ...process.env } });
         info = firstServerStarted(out);
       }
       sessionDir = newestSessionDir(dir);
       assert.strictEqual(info.idle_timeout_ms, 5 * 60 * 1000, '5 minutes -> 300000 ms');
     } finally {
-      if (sessionDir) execFileSync('bash', [STOP, sessionDir], { stdio: 'ignore', env: { ...process.env, ...SCRATCH_ENV } });
+      if (sessionDir) execFileSync('bash', [STOP, sessionDir], { stdio: 'ignore', env: { ...process.env } });
       if (startProcess && !await waitForExit(startProcess, 3000)) {
         await killAndWait(startProcess);
       }

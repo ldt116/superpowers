@@ -1,5 +1,65 @@
 # Superpowers Release Notes
 
+## v7.1.0.2 (2026-12-17)
+
+Skill artifacts move from `/tmp/superpowers-<uid>/<project-id>/` into a
+self-ignoring `<repo-root>/.superpowers/`, and finishing a branch now
+cleans up after the finished plan. All declared version fields bumped to
+`7.1.0.2`. Divergence #5 (and the path in #7) is rewritten in CLAUDE.md
+and the README fork section.
+
+### Why
+
+Artifacts under `/tmp` piled up forever: nothing ever removed a finished
+plan's specs, plan file, or SDD workspaces.
+
+### What Moved
+
+- `scratch-dir` prints `<repo-root>/.superpowers` and creates a
+  create-only `.gitignore` containing `*`. Plans, specs, SDD workspaces,
+  brainstorm sessions, and multi-dimension reviews live in `plans/`,
+  `specs/`, `sdd/`, `brainstorm/`, and `reviews/` there. `git clean -fdx`
+  now destroys the workspace.
+- `scratch-dir` exits 2 on a symlinked, foreign-owned, or non-directory
+  `.superpowers`, symlinked subdirs, tracked entries, non-ignored probe
+  paths, an exported `GIT_DIR` or `GIT_WORK_TREE`, or when not in a repo.
+- `sdd-workspace` gains a lookup-only `--existing` mode.
+- Brainstorm project sessions live under `.superpowers/brainstorm/` and
+  persist; no-project sessions go to `/tmp/brainstorm-<id>` and are
+  deleted on stop.
+
+### Cleanup Contract
+
+- New `plan-cleanup [-C DIR] [--yes] PLAN_FILE` is fail-closed: phase 1
+  verifies every target, phase 2 deletes. It refuses (exit 2, nothing
+  deleted) on a plan that is not an untracked regular file directly in a
+  checkout's `.superpowers/plans/`, a symlinked `.superpowers`, `sdd/`,
+  or workspace in any checkout, a tracked file (a tracked spec or tracked
+  workspace content included), a newline path, a failed
+  `sdd-workspace --existing` check, a failed git command, an exported
+  `GIT_DIR` or `GIT_WORK_TREE`, a missing or unenterable `-C` directory,
+  or `git worktree list` output it cannot parse unambiguously (git before
+  2.36 falls back to strict newline parsing). A symlinked or out-of-tree spec is skipped, neither
+  deleted nor a refusal. Worktree entries that are not checkouts of this
+  repository are skipped: never a deletion source, but their plans still
+  count for spec sharing. A spec another plan also names, or that a plans
+  directory it cannot list might name, is kept and listed as an orphan,
+  and orphans are listed without being deleted.
+- `finishing-a-development-branch` runs `plan-cleanup --yes` on merge and
+  on confirmed discard.
+
+### Restored Finishing Gate
+
+- Steps 2 and 6 of finishing get a `.superpowers/` leftovers fence:
+  surviving content in any of the five subdirectories blocks worktree
+  removal, restoring upstream's gate.
+
+### Removed
+
+- `scratch-dir --root`, `SUPERPOWERS_SCRATCH_ROOT`,
+  `SUPERPOWERS_LEGACY_SCRATCH_ROOT`, the mode-700 per-user root check, and
+  legacy `/tmp/superpowers/<id>/` migration.
+
 ## v7.1.0.1 (2026-12-17)
 
 Upstream v7.1.0 merged. All declared version fields bumped to `7.1.0.1`.

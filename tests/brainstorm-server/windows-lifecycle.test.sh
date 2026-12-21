@@ -26,11 +26,8 @@ SERVER_SCRIPT="$REPO_ROOT/skills/brainstorming/scripts/server.cjs"
 
 TEST_DIR="${TMPDIR:-/tmp}/brainstorm-win-test-$$"
 
-# start-server.sh puts sessions under the per-user scratch root; point it (and
-# the legacy root) into the test dir so nothing lands under the real
-# /tmp/superpowers*. cleanup() removes TEST_DIR.
-export SUPERPOWERS_SCRATCH_ROOT="$TEST_DIR/scratch"
-export SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_DIR/legacy"
+# start-server.sh puts project sessions under <repo>/.superpowers, so the
+# project dirs below are git repos inside TEST_DIR. cleanup() removes TEST_DIR.
 
 passed=0
 failed=0
@@ -173,6 +170,7 @@ exit 0
 FAKENODE
   chmod +x "$FAKE_NODE_DIR/node"
 
+  mkdir -p "$TEST_DIR/session" && git -C "$TEST_DIR/session" init -q
   captured=$(PATH="$FAKE_NODE_DIR:$PATH" bash "$START_SCRIPT" --project-dir "$TEST_DIR/session" --foreground 2>/dev/null || true)
   owner_pid_value=$(echo "$captured" | grep "CAPTURED_OWNER_PID=" | head -1 | sed 's/CAPTURED_OWNER_PID=//')
 
@@ -211,6 +209,7 @@ FAKENODE
   chmod +x "$FAKE_NODE_DIR/node"
 
   # Run WITHOUT --foreground flag — Windows should auto-detect
+  mkdir -p "$TEST_DIR/session2" && git -C "$TEST_DIR/session2" init -q
   captured=$(PATH="$FAKE_NODE_DIR:$PATH" bash "$START_SCRIPT" --project-dir "$TEST_DIR/session2" 2>/dev/null || true)
 
   if echo "$captured" | grep -q "FOREGROUND_MODE=true"; then

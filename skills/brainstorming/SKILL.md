@@ -278,10 +278,11 @@ or two each and goes straight to your human partner, without the
 builder check.
 
 **Where it goes:** in a software repo,
-`<scratch>/specs/YYYY-MM-DD-<topic>-design.md` — a file only: never inside
-the repo, never posted to a tracker, never committed. `<scratch>` is what
-`../using-superpowers/scripts/scratch-dir` prints, run by its absolute path
-from the working tree you're executing in. Otherwise, pick a sensible
+`<scratch>/specs/YYYY-MM-DD-<topic>-design.md` — a file only: inside
+the repo, ignored by git (never committed, never posted to a tracker).
+`<scratch>` is what `../using-superpowers/scripts/scratch-dir` prints
+(`<repo>/.superpowers`), run by its absolute path from the working tree
+you're executing in. Otherwise, pick a sensible
 place and say where. Your human partner's preferences override both.
 
 **Builder check** (for a project): dispatch a fresh subagent with

@@ -53,11 +53,13 @@ cat > package.json <<'EOF'
 }
 EOF
 
-# Plans live outside the repo in the project's scratch dir (writing-plans
-# default); cleanup_test_project removes it with the project.
-PLAN_FILE="$(bash "$SUPERPOWERS_REPO_ROOT/skills/using-superpowers/scripts/scratch-dir" -C "$TEST_PROJECT")/plans/implementation-plan.md"
+# Plans live in the project's self-ignoring .superpowers (writing-plans
+# default); cleanup_test_project removes it with the project. The project
+# is not a git repo yet, so write the ignore file the way scratch-dir would.
+PLAN_FILE="$TEST_PROJECT/.superpowers/plans/implementation-plan.md"
 
 mkdir -p src test "$(dirname "$PLAN_FILE")"
+printf '*\n' > "$TEST_PROJECT/.superpowers/.gitignore"
 
 # Create a simple implementation plan
 cat > "$PLAN_FILE" <<'EOF'

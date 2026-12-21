@@ -298,15 +298,13 @@ poetry_install_only_for_poetry_projects() {
     fi
 }
 
-# The Step 2 check in finishing-a-development-branch, by the line that leads
-# into it: untracked/modified files. Upstream adds a second fence, a `find`
-# over .superpowers/sdd and .superpowers/brainstorm inside the worktree; this
-# fork keeps those artifacts outside the repository (under the per-user
-# scratch root), so the fence does not exist here and must not come back.
+# The Step 2 checks in finishing-a-development-branch, by the line that leads
+# into each: untracked/modified files, then the surviving .superpowers/
+# artifacts (ignored by git status, deleted by `git worktree remove`).
 UNTRACKED_CHECK='If `GIT_DIR != GIT_COMMON`, list files that exist only in this worktree:'
+ARTIFACT_CHECK='From the top of the worktree, check for surviving artifacts there too:'
 # The section whose first bash fence is the plain `git worktree remove` block.
 CLEANUP_HEADING='## Step 6: Cleanup Workspace'
-SDD_WORKSPACE="$REPO_ROOT/skills/subagent-driven-development/scripts/sdd-workspace"
 
 # Make REPO with one commit whose .gitignore holds IGNORES, and a linked
 # worktree for branch feat at REPO/.worktrees/feat.
@@ -337,23 +335,109 @@ add_completed_run_ignored_files() {
     printf 'SECRET=1\n' >"$wt/.env.local"
 }
 
-# Fork guard: Step 2 carries no .superpowers/ find fence, and the skill names
-# no in-repo .superpowers/ path at all. A merge that brings upstream's fence
-# back fails here.
-step2_has_no_superpowers_fence() {
-    local fences
-    fences="$(awk '
-        !in_code && /^[ \t]*```bash[ \t]*$/ { in_code = 1; next }
-        in_code && /^[ \t]*```[ \t]*$/ { in_code = 0; next }
-        in_code { print }
-    ' "$FINISHING_SKILL")"
-    if [[ -n "$fences" && "$fences" != *".superpowers"* ]] &&
-        ! grep -q '\.superpowers/' "$FINISHING_SKILL" &&
-        ! grep -q "Superpowers' own plan workspaces and persisted brainstorm sessions ignore" "$FINISHING_SKILL"; then
-        pass "finishing skill has no .superpowers/ find fence and names no in-repo .superpowers/ path"
+# The artifact fence prints nothing for a finished run (only the self-ignore
+# file and brainstorm's .last-* markers remain) and lists every surviving
+# entry of the five artifact directories, even when a root .gitignore ignores
+# .superpowers/ and status.showUntrackedFiles=no hides untracked files.
+step2_artifact_fence() {
+    local fence repo wt out
+    fence="$(skill_fence "$FINISHING_SKILL" "$ARTIFACT_CHECK")"
+    if [[ -z "$fence" ]]; then
+        fail "no bash fence after \"$ARTIFACT_CHECK\""
+        return
+    fi
+
+    repo="$CASE_DIR/artifacts-finished"
+    finishing_fixture "$repo" $'.superpowers/\n.worktrees/\n'
+    wt="$repo/.worktrees/feat"
+    mkdir -p "$wt/.superpowers/brainstorm"
+    printf '*\n' >"$wt/.superpowers/.gitignore"
+    printf '1234\n' >"$wt/.superpowers/brainstorm/.last-port"
+    printf 'tok\n' >"$wt/.superpowers/brainstorm/.last-token"
+    out="$(cd "$wt" && bash -c "$fence")"
+    if [[ -z "$out" ]]; then
+        pass "finished run (.gitignore, .last-port, .last-token only): the artifact fence outputs nothing"
     else
-        fail "finishing skill has no .superpowers/ find fence and names no in-repo .superpowers/ path"
-        grep -n '\.superpowers' "$FINISHING_SKILL" | sed 's/^/    /'
+        fail "finished run: the artifact fence outputs nothing"
+        echo "    got: '$out'"
+    fi
+
+    repo="$CASE_DIR/artifacts-surviving"
+    finishing_fixture "$repo" $'.superpowers/\n.worktrees/\n'
+    git -C "$repo" config status.showUntrackedFiles no
+    wt="$repo/.worktrees/feat"
+    mkdir -p "$wt/.superpowers"/{plans,specs,sdd/plan-a,brainstorm/1-2,reviews}
+    printf '*\n' >"$wt/.superpowers/.gitignore"
+    printf '1234\n' >"$wt/.superpowers/brainstorm/.last-port"
+    : >"$wt/.superpowers/plans/x.md"
+    : >"$wt/.superpowers/specs/y.md"
+    : >"$wt/.superpowers/reviews/r"
+    out="$(cd "$wt" && bash -c "$fence")"
+    if has_line "$out" ".superpowers/plans/x.md" &&
+        has_line "$out" ".superpowers/specs/y.md" &&
+        has_line "$out" ".superpowers/sdd/plan-a" &&
+        has_line "$out" ".superpowers/brainstorm/1-2" &&
+        has_line "$out" ".superpowers/reviews/r" &&
+        [[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == "5" ]]; then
+        pass "artifact fence lists plans/specs/sdd/brainstorm/reviews entries despite .gitignore and showUntrackedFiles=no"
+    else
+        fail "artifact fence lists plans/specs/sdd/brainstorm/reviews entries"
+        echo "    got: '$out'"
+    fi
+
+    # Only brainstorm's two markers are exempt: a .last-* name anywhere else
+    # is real content (plan-cleanup exempts exactly these two as well).
+    repo="$CASE_DIR/artifacts-last-names"
+    finishing_fixture "$repo" $'.superpowers/\n.worktrees/\n'
+    wt="$repo/.worktrees/feat"
+    mkdir -p "$wt/.superpowers"/{plans,brainstorm}
+    printf '*\n' >"$wt/.superpowers/.gitignore"
+    printf '1234\n' >"$wt/.superpowers/brainstorm/.last-port"
+    printf 'tok\n' >"$wt/.superpowers/brainstorm/.last-token"
+    : >"$wt/.superpowers/brainstorm/.last-other"
+    : >"$wt/.superpowers/plans/.last-x.md"
+    out="$(cd "$wt" && bash -c "$fence")"
+    if has_line "$out" ".superpowers/plans/.last-x.md" &&
+        has_line "$out" ".superpowers/brainstorm/.last-other" &&
+        [[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" == "2" ]]; then
+        pass "artifact fence exempts only brainstorm/.last-port and .last-token, not other .last-* names"
+    else
+        fail "artifact fence exempts only brainstorm/.last-port and .last-token"
+        echo "    got: '$out'"
+    fi
+
+    # Step 6 re-runs the fence from inside the worktree while the shell sits
+    # outside it (the main repo root): leftovers print, a finished run prints
+    # nothing.
+    repo="$CASE_DIR/artifacts-from-outside"
+    finishing_fixture "$repo" $'.superpowers/\n.worktrees/\n'
+    wt="$repo/.worktrees/feat"
+    mkdir -p "$wt/.superpowers/plans"
+    printf '*\n' >"$wt/.superpowers/.gitignore"
+    : >"$wt/.superpowers/plans/x.md"
+    out="$(cd "$repo" && WORKTREE_PATH="$wt" bash -c 'cd "$WORKTREE_PATH" && '"$fence")"
+    if [[ "$out" == ".superpowers/plans/x.md" ]]; then
+        pass "Step 6 re-run from outside the worktree lists the leftover plan"
+    else
+        fail "Step 6 re-run from outside the worktree lists the leftover plan"
+        echo "    got: '$out'"
+    fi
+    rm "$wt/.superpowers/plans/x.md"
+    out="$(cd "$repo" && WORKTREE_PATH="$wt" bash -c 'cd "$WORKTREE_PATH" && '"$fence")"
+    if [[ -z "$out" ]]; then
+        pass "Step 6 re-run from outside the worktree prints nothing when none remain"
+    else
+        fail "Step 6 re-run from outside the worktree prints nothing when none remain"
+        echo "    got: '$out'"
+    fi
+}
+
+# Finishing runs the ownership-checked cleanup helper on merge and discard.
+plan_cleanup_named() {
+    if grep -qE 'plan-cleanup>? --yes' "$FINISHING_SKILL"; then
+        pass "finishing skill names plan-cleanup --yes"
+    else
+        fail "finishing skill names plan-cleanup --yes"
     fi
 }
 
@@ -403,47 +487,6 @@ step2_checks_untracked() {
     fi
 }
 
-# Fork counterpart of upstream's #2207 removal case: the plan workspace lives
-# under the scratch root, outside the worktree, so the Step 2 check prints
-# nothing, plain `git worktree remove` exits 0, and the workspace survives.
-removal_keeps_scratch_workspace() {
-    local untracked remove repo wt ws out_u out rc
-    untracked="$(skill_fence "$FINISHING_SKILL" "$UNTRACKED_CHECK")"
-    remove="$(skill_fence "$FINISHING_SKILL" "$CLEANUP_HEADING")"
-    if [[ -z "$untracked" || -z "$remove" ]]; then
-        fail "missing Step 2 or Step 6 bash fence in finishing-a-development-branch"
-        return
-    fi
-
-    repo="$CASE_DIR/repo"
-    finishing_fixture "$repo" $'.worktrees/\n'
-    wt="$repo/.worktrees/feat"
-    printf '# Plan\n\n## Task 1: One\n\nOne.\n' >"$wt/plan-a.md"
-    git -C "$wt" add plan-a.md
-    fixture_commit "$wt" "add plan"
-    ws="$(cd "$wt" && SUPERPOWERS_SCRATCH_ROOT="$CASE_DIR/scratch" \
-        SUPERPOWERS_LEGACY_SCRATCH_ROOT="$CASE_DIR/legacy" \
-        bash "$SDD_WORKSPACE" plan-a.md)"
-    printf '# SDD ledger\n' >"$ws/progress.md"
-
-    out_u="$(cd "$wt" && bash -c "$untracked")"
-    if [[ -z "$out_u" && "$ws" == "$CASE_DIR/scratch/"* && ! -e "$wt/.superpowers" ]]; then
-        pass "plan workspace lives under the scratch root, and the Step 2 check prints nothing"
-    else
-        fail "plan workspace lives under the scratch root, and the Step 2 check prints nothing"
-        echo "    workspace: '$ws', fence: '$out_u'"
-    fi
-
-    rc=0
-    out="$(cd "$repo" && WORKTREE_PATH="$wt" bash -e -c "$remove" 2>&1)" || rc=$?
-    if [[ "$rc" -eq 0 && -z "$out" && ! -e "$wt" && -f "$ws/progress.md" ]]; then
-        pass "plain git worktree remove exits 0 and the scratch plan workspace survives"
-    else
-        fail "plain git worktree remove exits 0 and the scratch plan workspace survives (exit $rc)"
-        echo "    got: $out"
-    fi
-}
-
 # Plain `git worktree remove` refuses while an untracked file is present, with
 # the message Step 6 quotes, and leaves the file in place.
 removal_refuses_untracked() {
@@ -475,9 +518,9 @@ run_case ignore_check_uses_selected_dir
 run_case base_check_states
 run_case creation_snippet_keeps_path_under_zsh
 run_case poetry_install_only_for_poetry_projects
-run_case step2_has_no_superpowers_fence
+run_case step2_artifact_fence
+run_case plan_cleanup_named
 run_case step2_checks_untracked
-run_case removal_keeps_scratch_workspace
 run_case removal_refuses_untracked
 
 echo ""

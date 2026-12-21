@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for the SDD workspace: scripts/sdd-workspace resolves a PER-PLAN
-# scratch directory under <scratch-root>/<project-id>/sdd/ (the per-user
-# scratch root) — outside the repository, owner-only — and the SDD scripts
-# write into their plan's directory.
+# workspace under <repo-root>/.superpowers/sdd/ — a self-ignoring directory,
+# owner-only — and the SDD scripts write into their plan's directory.
+# `--existing` is the lookup-only mode: it never creates anything.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -43,42 +43,18 @@ cleanup() {
     fi
 }
 
-project_id() {
-    # Mirrors the id scheme in sdd-workspace: path basename + first 6 hex
-    # chars of the path's md5 — computed from the physical root, with the
-    # same cd+pwd normalization the script applies (rev-parse and pwd can
-    # print different spellings of one directory on Windows Git Bash).
-    local path="$1" resolved
-    resolved="$(cd "$(cd "$path" && git rev-parse --show-toplevel)" && pwd -P)"
-    printf '%s-%s\n' "$(basename "$resolved")" \
-        "$(printf %s "$resolved" | md5sum | cut -c1-6)"
-}
-
-path_id() {
-    # The same id for a directory that is not a repository: a workspace
-    # written for it would land here.
-    local resolved
-    resolved="$(cd "$1" && pwd -P)"
-    printf '%s-%s\n' "$(basename "$resolved")" \
-        "$(printf %s "$resolved" | md5sum | cut -c1-6)"
-}
-
 main() {
     echo "=== Test: sdd-workspace ==="
 
     TEST_ROOT="$(mktemp -d)"
     trap cleanup EXIT
-    # Workspaces land under the test's own temp dir, never the real /tmp.
-    export SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/scratch"
-    export SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy"
 
     git init -q -b main "$TEST_ROOT/repo"
     local repo
     repo="$(cd "$TEST_ROOT/repo" && git rev-parse --show-toplevel)"
     repo="$(physical_path "$repo")"
-    local repo_id base
-    repo_id="$(project_id "$repo")"
-    base="$SUPERPOWERS_SCRATCH_ROOT/$repo_id/sdd"
+    local base
+    base="$repo/.superpowers/sdd"
 
     cat > "$repo/plan-a.md" <<'PLAN'
 # Plan A
@@ -120,9 +96,9 @@ PLAN
     dir_b="$(cd "$repo" && "$SDD_SCRIPTS/sdd-workspace" plan-b.md)"
 
     if [[ "$dir_a" == "$base/plan-a" ]]; then
-        pass "prints <scratch-root>/<project-id>/sdd/<plan-basename>"
+        pass "prints <repo-root>/.superpowers/sdd/<plan-basename>"
     else
-        fail "prints <scratch-root>/<project-id>/sdd/<plan-basename>"
+        fail "prints <repo-root>/.superpowers/sdd/<plan-basename>"
         echo "    got: $dir_a"
         echo "    want: $base/plan-a"
     fi
@@ -142,11 +118,11 @@ PLAN
         echo "    b: $dir_b"
     fi
 
-    if [[ ! -e "$repo/.superpowers" ]]; then
-        pass "no .superpowers directory is created inside the repo"
+    if [[ "$dir_a" == "$repo/.superpowers/sdd/"* && "$(cat "$repo/.superpowers/.gitignore" 2>/dev/null)" == "*" ]]; then
+        pass "the workspace is inside the repo's self-ignoring .superpowers"
     else
-        fail "no .superpowers directory is created inside the repo"
-        echo "    found: $repo/.superpowers"
+        fail "the workspace is inside the repo's self-ignoring .superpowers"
+        echo "    dir: $dir_a"
     fi
 
     if [[ "$(stat -c %a "$dir_a")" == "700" ]]; then
@@ -161,7 +137,7 @@ PLAN
     status="$(cd "$repo" && git status --porcelain)"
     # plan-a.md/plan-b.md are intentionally untracked fixture files; nothing
     # from the workspace may appear.
-    if [[ "$status" != *"$repo_id"* && "$status" != *".superpowers"* ]]; then
+    if [[ "$status" != *".superpowers"* && -z "$(cd "$repo" && git status --porcelain -uall | grep -F .superpowers || true)" ]]; then
         pass "workspace invisible to git status"
     else
         fail "workspace invisible to git status"
@@ -171,7 +147,7 @@ PLAN
     ( cd "$repo" && git add -A )
     local staged
     staged="$(cd "$repo" && git diff --cached --name-only)"
-    if [[ "$staged" != *"$repo_id"* && "$staged" != *".superpowers"* ]]; then
+    if [[ "$staged" != *".superpowers"* ]]; then
         pass "git add -A does not stage the workspace"
     else
         fail "git add -A does not stage the workspace"
@@ -1071,9 +1047,8 @@ EOF
     # --- Worktree isolation: a linked worktree resolves its own workspace ---
     local wt="$TEST_ROOT/wt"
     ( cd "$repo" && git worktree add -q "$wt" -b wt-feature )
-    local wt_id wt_dir wt_ws
-    wt_id="$(project_id "$wt")"
-    wt_ws="$SUPERPOWERS_SCRATCH_ROOT/$wt_id/sdd"
+    local wt_dir wt_ws
+    wt_ws="$wt/.superpowers/sdd"
     wt_dir="$(cd "$wt" && "$SDD_SCRIPTS/sdd-workspace" plan-a.md)"
     if [[ "$wt_dir" == "$wt_ws/plan-a" && "$wt_dir" != "$dir_a" ]]; then
         pass "linked worktree resolves its own distinct workspace"
@@ -1086,7 +1061,7 @@ EOF
     printf 'y\n' > "$wt_dir/artifact.md"
     local wt_status
     wt_status="$(cd "$wt" && git status --porcelain)"
-    if [[ "$wt_status" != *"$wt_id"* && "$wt_status" != *".superpowers"* ]]; then
+    if [[ "$wt_status" != *".superpowers"* ]]; then
         pass "worktree workspace invisible to git status"
     else
         fail "worktree workspace invisible to git status"
@@ -1182,7 +1157,7 @@ EOF
             echo "    stderr: $nr_err"
         fi
     done
-    if [[ ! -e "$nonrepo/.superpowers" && ! -e "$SUPERPOWERS_SCRATCH_ROOT/$(path_id "$nonrepo")" && "$(find "$wt_ws" | sort)" == "$nr_before" ]]; then
+    if [[ ! -e "$nonrepo/.superpowers" && "$(find "$wt_ws" | sort)" == "$nr_before" ]]; then
         pass "outside any repository, nothing is written to the cwd or the plan's repository"
     else
         fail "outside any repository, nothing is written to the cwd or the plan's repository"
@@ -1220,11 +1195,11 @@ EOF
         echo "    exit: $rc"
         echo "    stderr: $gf_err"
     fi
-    if [[ ! -e "$gf/.superpowers" && ! -e "$SUPERPOWERS_SCRATCH_ROOT/$(path_id "$gf")" ]]; then
+    if [[ ! -e "$gf/.superpowers" ]]; then
         pass "nothing is written outside a repository"
     else
         fail "nothing is written outside a repository"
-        find "$gf/.superpowers" "$SUPERPOWERS_SCRATCH_ROOT/$(path_id "$gf")" 2>/dev/null | sed 's/^/    /'
+        find "$gf/.superpowers" 2>/dev/null | sed 's/^/    /'
     fi
 
     # A repository with no commit yet has no range to review, so
@@ -1232,8 +1207,7 @@ EOF
     git init -q -b main "$gf"
     rc=0
     gf_err="$(cd "$gf" && "$SDD_SCRIPTS/review-package" plan.md HEAD~1 HEAD 2>&1 >/dev/null)" || rc=$?
-    if [[ "$rc" -eq 2 && "$gf_err" == "$no_repo_msg"$'\n'"git said: fatal: "* && ! -e "$gf/.superpowers" \
-        && ! -e "$SUPERPOWERS_SCRATCH_ROOT/$(path_id "$gf")" ]]; then
+    if [[ "$rc" -eq 2 && "$gf_err" == "$no_repo_msg"$'\n'"git said: fatal: "* && ! -e "$gf/.superpowers" ]]; then
         pass "review-package in a repository with no commit exits 2 with the same message"
     else
         fail "review-package in a repository with no commit exits 2 with the same message"
@@ -1403,13 +1377,17 @@ PLAN
     fi
 
     # --- A workspace that can't be created stops the script, not loops ---
-    # A file where <scratch-dir>/sdd should be makes every mkdir fail. The
-    # script runs in the background and is killed if it outlives 5 seconds.
-    local blocked="$TEST_ROOT/scratch-blocked" blocked_pid hung=false
-    mkdir -m 700 "$blocked"
-    mkdir "$blocked/$repo_id"
-    : > "$blocked/$repo_id/sdd"
-    (cd "$repo" && SUPERPOWERS_SCRATCH_ROOT="$blocked" exec "$SDD_SCRIPTS/sdd-workspace" plan-a.md) \
+    # A file where <repo-root>/.superpowers/sdd should be makes every mkdir
+    # fail (#2619). The script runs in the background and is killed if it
+    # outlives 5 seconds.
+    local blocked="$TEST_ROOT/blocked-base" blocked_pid hung=false
+    git init -q -b main "$blocked"
+    printf '# Plan\n\n## Task 1: One\n\nOne.\n' > "$blocked/plan.md"
+    (cd "$blocked" && git add plan.md && git "${git_id[@]}" commit -qm init)
+    mkdir -p "$blocked/.superpowers"
+    printf '*\n' > "$blocked/.superpowers/.gitignore"
+    printf 'not a dir\n' > "$blocked/.superpowers/sdd"
+    (cd "$blocked" && exec "$SDD_SCRIPTS/sdd-workspace" plan.md) \
         >"$TEST_ROOT/blocked.out" 2>"$TEST_ROOT/blocked.err" &
     blocked_pid=$!
     for _ in $(seq 50); do
@@ -1430,48 +1408,24 @@ PLAN
         echo "    stderr: $(head -n 2 "$TEST_ROOT/blocked.err")"
     fi
 
-    # --- An unsafe scratch root stops the script: no path, no workspace ---
-    # (the mode-700 check is skipped on Windows shells, where mode bits are fake)
-    case "$(uname -s)" in
-        MSYS*|MINGW*|CYGWIN*) ;;
-        *)
-            local unsafe="$TEST_ROOT/unsafe-scratch" unsafe_out unsafe_err
-            mkdir -p "$unsafe" && chmod 755 "$unsafe"
-            rc=0
-            unsafe_out="$(cd "$repo" && SUPERPOWERS_SCRATCH_ROOT="$unsafe" "$SDD_SCRIPTS/sdd-workspace" plan-a.md 2>"$TEST_ROOT/unsafe.err")" || rc=$?
-            unsafe_err="$(cat "$TEST_ROOT/unsafe.err")"
-            if [[ "$rc" -eq 2 && -z "$unsafe_out" && -n "$unsafe_err" && -z "$(ls -A "$unsafe")" ]]; then
-                pass "sdd-workspace stops with exit 2 when the scratch root is unsafe"
-            else
-                fail "sdd-workspace stops with exit 2 when the scratch root is unsafe"
-                echo "    exit: $rc"
-                echo "    stdout: $unsafe_out"
-                echo "    stderr: $unsafe_err"
-            fi
-            ;;
-    esac
-
-    # --- Blocked workspace base (a regular file at <scratch>/<id>/sdd) fails fast (#2619) ---
-    # Upstream blocks <repo>/.superpowers; the fork's base lives in scratch.
-    local blocked="$TEST_ROOT/blocked-base"
-    git init -q -b main "$blocked"
-    printf '# Plan\n\n## Task 1: One\n\nOne.\n' > "$blocked/plan.md"
-    (cd "$blocked" && git add plan.md && git "${git_id[@]}" commit -qm init)
-    mkdir -p "$SUPERPOWERS_SCRATCH_ROOT/$(project_id "$blocked")"
-    printf 'not a dir\n' > "$SUPERPOWERS_SCRATCH_ROOT/$(project_id "$blocked")/sdd"
-    local blocked_start=$SECONDS blocked_elapsed
+    # --- scratch-dir refuses: no path, no workspace ---
+    # A symlinked .superpowers is refused by scratch-dir (exit 2, no stdout).
+    local unsafe="$TEST_ROOT/unsafe-repo" unsafe_out unsafe_err
+    git init -q -b main "$unsafe"
+    printf '# Plan\n\n## Task 1: One\n\nOne.\n' > "$unsafe/plan.md"
+    (cd "$unsafe" && git add plan.md && git "${git_id[@]}" commit -qm init)
+    mkdir "$TEST_ROOT/elsewhere"
+    ln -s "$TEST_ROOT/elsewhere" "$unsafe/.superpowers"
     rc=0
-    if command -v perl >/dev/null 2>&1; then
-        (cd "$blocked" && perl -e 'alarm 2; exec @ARGV' -- "$SDD_SCRIPTS/sdd-workspace" plan.md >/dev/null 2>&1) || rc=$?
+    unsafe_out="$(cd "$unsafe" && "$SDD_SCRIPTS/sdd-workspace" plan.md 2>"$TEST_ROOT/unsafe.err")" || rc=$?
+    unsafe_err="$(cat "$TEST_ROOT/unsafe.err")"
+    if [[ "$rc" -eq 2 && -z "$unsafe_out" && -n "$unsafe_err" && -z "$(ls -A "$TEST_ROOT/elsewhere")" ]]; then
+        pass "sdd-workspace stops with exit 2 when scratch-dir refuses"
     else
-        (cd "$blocked" && timeout 2 "$SDD_SCRIPTS/sdd-workspace" plan.md >/dev/null 2>&1) || rc=$?
-    fi
-    blocked_elapsed=$((SECONDS - blocked_start))
-    if [[ "$rc" -eq 2 && "$blocked_elapsed" -lt 2 ]]; then
-        pass "blocked workspace base regular file fails fast with exit 2 (${blocked_elapsed}s)"
-    else
-        fail "blocked workspace base regular file fails fast with exit 2"
-        echo "    rc: $rc, elapsed: ${blocked_elapsed}s"
+        fail "sdd-workspace stops with exit 2 when scratch-dir refuses"
+        echo "    exit: $rc"
+        echo "    stdout: $unsafe_out"
+        echo "    stderr: $unsafe_err"
     fi
 
     # --- Concurrent sdd-workspace claims (#2619) across 5 rounds of 60 processes ---
@@ -1480,7 +1434,7 @@ PLAN
     conc="$(cd "$conc" && git rev-parse --show-toplevel)"
     conc="$(physical_path "$conc")"
     local conc_base
-    conc_base="$SUPERPOWERS_SCRATCH_ROOT/$(project_id "$conc")/sdd"
+    conc_base="$conc/.superpowers/sdd"
     mkdir -p "$conc/docs/a" "$conc/docs/b" "$conc/docs/same"
     printf '# A\n\n## Task 1: A\n\nA.\n' > "$conc/docs/a/plan.md"
     printf '# B\n\n## Task 1: B\n\nB.\n' > "$conc/docs/b/plan.md"
@@ -1516,7 +1470,7 @@ PLAN
             || "$(cat "$uniq_a/plan-path" 2>/dev/null)" != "docs/a/plan.md" \
             || "$(cat "$uniq_b/plan-path" 2>/dev/null)" != "docs/b/plan.md" \
             || "$(cat "$uniq_same/plan-path" 2>/dev/null)" != "docs/same/unique.md" \
-            || -e "$conc_base/.lock" || -e "$conc/.superpowers" ]]; then
+            || -e "$conc_base/.lock" ]]; then
             conc_ok=0
             fail_round=$round
             break
@@ -1698,11 +1652,10 @@ PLAN
     fi
 
     # --- Plan named .gitignore.md gets a clean workspace; nothing writes a .gitignore ---
-    # Upstream writes a self-ignoring <repo>/.superpowers/sdd/.gitignore, so a
-    # .gitignore.md plan had to step around it. The fork's base is in scratch,
-    # outside the repo, and no .gitignore is ever written: the slug claims
-    # $base/.gitignore directly. A regular file already sitting at that name
-    # is still skipped, never overwritten.
+    # The self-ignoring .gitignore lives one level up, at
+    # <repo>/.superpowers/.gitignore, so the slug claims $base/.gitignore as a
+    # normal workspace directory and the ignore file is untouched. A regular
+    # file already sitting at that name is skipped, never overwritten.
     cat > "$repo/.gitignore.md" <<'PLAN'
 # Gitignore Plan
 
@@ -1721,12 +1674,12 @@ PLAN
     local gi_slug_dir="" gi_slug_rc=0 lock_slug_dir="" lock_slug_rc=0 gi_written=""
     gi_slug_dir="$(cd "$repo" && "$SDD_SCRIPTS/sdd-workspace" .gitignore.md 2>/dev/null)" || gi_slug_rc=$?
     lock_slug_dir="$(cd "$repo" && "$SDD_SCRIPTS/sdd-workspace" .lock.md 2>/dev/null)" || lock_slug_rc=$?
-    gi_written="$(find "$base" "$SUPERPOWERS_SCRATCH_ROOT/$repo_id" -maxdepth 1 -name .gitignore ! -type d 2>/dev/null)"
+    gi_written="$(find "$base" -maxdepth 1 -name .gitignore ! -type d 2>/dev/null)"
     if [[ "$gi_slug_rc" -eq 0 \
         && "$gi_slug_dir" == "$base/.gitignore" \
         && "$(cat "$gi_slug_dir/plan-path" 2>/dev/null)" == ".gitignore.md" \
         && "$(find "$gi_slug_dir" -mindepth 1 | sed "s#^$gi_slug_dir/##")" == "plan-path" \
-        && -z "$gi_written" && ! -e "$repo/.superpowers" \
+        && -z "$gi_written" && "$(cat "$repo/.superpowers/.gitignore")" == "*" \
         && "$lock_slug_rc" -eq 0 \
         && "$lock_slug_dir" == "$base/.lock" \
         && "$(cat "$lock_slug_dir/plan-path" 2>/dev/null)" == ".lock.md" ]]; then
@@ -1775,6 +1728,173 @@ PLAN
     else
         fail "review-package includes full multi-line commit bodies under ## Commits"
         sed -n '1,40p' "$body_diff" | sed 's/^/      /'
+    fi
+
+    # --- --existing: lookup only, never creates (consumed by plan-cleanup) ---
+    local ex_dir ex_rc ex_out
+    ex_dir="$(cd "$repo" && "$SDD_SCRIPTS/sdd-workspace" plan-a.md)"
+    ex_rc=0
+    ex_out="$(cd "$repo" && "$SDD_SCRIPTS/sdd-workspace" --existing plan-a.md 2>&1)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 0 && "$ex_out" == "$ex_dir" ]]; then
+        pass "existing_finds_claimed: --existing prints the claimed workspace"
+    else
+        fail "existing_finds_claimed: --existing prints the claimed workspace"
+        echo "    rc: $ex_rc out: $ex_out want: $ex_dir"
+    fi
+
+    printf '# Fresh\n\n## Task 1: F\n\nF.\n' > "$repo/plan-fresh.md"
+    ex_rc=0
+    ex_out="$(cd "$repo" && "$SDD_SCRIPTS/sdd-workspace" -C "$repo" --existing plan-fresh.md 2>&1)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 1 && -z "$ex_out" && ! -e "$base/plan-fresh" ]]; then
+        pass "existing_none_exit1: an unclaimed plan gives exit 1, no output, nothing created"
+    else
+        fail "existing_none_exit1: an unclaimed plan gives exit 1, no output, nothing created"
+        echo "    rc: $ex_rc out: $ex_out"
+    fi
+
+    local ex_bare="$TEST_ROOT/ex-bare"
+    git init -q -b main "$ex_bare"
+    printf '# P\n\n## Task 1: P\n\nP.\n' > "$ex_bare/plan.md"
+    (cd "$ex_bare" && git add plan.md && git "${git_id[@]}" commit -qm init)
+    ex_rc=0
+    ex_out="$("$SDD_SCRIPTS/sdd-workspace" -C "$ex_bare" --existing "$ex_bare/plan.md" 2>&1)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 1 && -z "$ex_out" && ! -e "$ex_bare/.superpowers" ]]; then
+        pass "existing_no_superpowers_no_create: no .superpowers gives exit 1 and creates nothing"
+    else
+        fail "existing_no_superpowers_no_create: no .superpowers gives exit 1 and creates nothing"
+        echo "    rc: $ex_rc out: $ex_out; exists: $([[ -e "$ex_bare/.superpowers" ]] && echo yes || echo no)"
+    fi
+
+    local ex_sib="$TEST_ROOT/ex-sib" sib_a sib_b
+    git init -q -b main "$ex_sib"
+    mkdir -p "$ex_sib/a" "$ex_sib/b"
+    printf '# A\n\n## Task 1: A\n\nA.\n' > "$ex_sib/a/plan.md"
+    printf '# B\n\n## Task 1: B\n\nB.\n' > "$ex_sib/b/plan.md"
+    (cd "$ex_sib" && git add -A && git "${git_id[@]}" commit -qm init)
+    sib_a="$("$SDD_SCRIPTS/sdd-workspace" -C "$ex_sib" a/plan.md)"
+    sib_b="$("$SDD_SCRIPTS/sdd-workspace" -C "$ex_sib" b/plan.md)"
+    ex_rc=0
+    ex_out="$("$SDD_SCRIPTS/sdd-workspace" -C "$ex_sib" --existing b/plan.md 2>&1)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 0 && "$ex_out" == "$sib_b" && "$ex_out" == */plan-b && "$sib_a" == */plan ]]; then
+        pass "existing_sibling_basename: --existing b/plan.md prints the plan-b workspace"
+    else
+        fail "existing_sibling_basename: --existing b/plan.md prints the plan-b workspace"
+        echo "    rc: $ex_rc out: $ex_out a: $sib_a b: $sib_b"
+    fi
+
+    rm -f "$ex_sib/b/plan.md"
+    ex_rc=0
+    ex_out="$("$SDD_SCRIPTS/sdd-workspace" -C "$ex_sib" --existing "$ex_sib/b/plan.md" 2>&1)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 0 && "$ex_out" == "$sib_b" ]]; then
+        pass "existing_deleted_plan: --existing still prints the claimed workspace after the plan is removed"
+    else
+        fail "existing_deleted_plan: --existing still prints the claimed workspace after the plan is removed"
+        echo "    rc: $ex_rc out: $ex_out want: $sib_b"
+    fi
+
+    # --existing never prints a path reached through a symlink: a symlinked
+    # .superpowers, .superpowers/sdd, or claimed workspace is refused (exit 2,
+    # one stderr line, empty stdout).
+    local sl_name sl_repo sl_real
+    for sl_name in superpowers sdd workspace; do
+        sl_repo="$TEST_ROOT/ex-link-$sl_name"
+        sl_real="$TEST_ROOT/ex-link-$sl_name-real"
+        git init -q -b main "$sl_repo"
+        printf '# P\n\n## Task 1: P\n\nP.\n' > "$sl_repo/plan.md"
+        (cd "$sl_repo" && git add plan.md && git "${git_id[@]}" commit -qm init)
+        "$SDD_SCRIPTS/sdd-workspace" -C "$sl_repo" plan.md >/dev/null
+        case "$sl_name" in
+            superpowers) mv "$sl_repo/.superpowers" "$sl_real"; ln -s "$sl_real" "$sl_repo/.superpowers" ;;
+            sdd) mv "$sl_repo/.superpowers/sdd" "$sl_real"; ln -s "$sl_real" "$sl_repo/.superpowers/sdd" ;;
+            workspace) mv "$sl_repo/.superpowers/sdd/plan" "$sl_real"; ln -s "$sl_real" "$sl_repo/.superpowers/sdd/plan" ;;
+        esac
+        ex_rc=0
+        ex_out="$("$SDD_SCRIPTS/sdd-workspace" -C "$sl_repo" --existing plan.md 2>"$TEST_ROOT/ex-link.err")" || ex_rc=$?
+        if [[ "$ex_rc" -eq 2 && -z "$ex_out" && "$(wc -l < "$TEST_ROOT/ex-link.err")" -eq 1 ]]; then
+            pass "existing_symlink_refused ($sl_name): never prints a path reached through a symlink"
+        else
+            fail "existing_symlink_refused ($sl_name): never prints a path reached through a symlink"
+            echo "    rc: $ex_rc out: $ex_out err: $(cat "$TEST_ROOT/ex-link.err")"
+        fi
+    done
+
+    # An exported GIT_DIR or GIT_WORK_TREE picks a repository the directory
+    # does not say: refused (exit 2, one line naming the variable, nothing
+    # on stdout), and nothing is created, in lookup and in normal mode.
+    local ge_repo ge_before ge_var ge_mode ge_encl
+    ge_repo="$TEST_ROOT/git-env"
+    git init -q -b main "$ge_repo"
+    mkdir "$ge_repo/sub"
+    printf '# P\n\n## Task 1: P\n\nP.\n' > "$ge_repo/plan.md"
+    "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo" plan.md >/dev/null
+    ge_before="$(cd "$ge_repo" && find . -path ./.git -prune -o -print | LC_ALL=C sort)"
+    for ge_var in GIT_DIR GIT_WORK_TREE; do
+        for ge_mode in --existing claim; do
+            ex_rc=0
+            if [[ "$ge_mode" == claim ]]; then
+                ex_out="$(env "$ge_var=$ge_repo/.git" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo/sub" ../plan.md 2>"$TEST_ROOT/ge.err")" || ex_rc=$?
+            else
+                ex_out="$(env "$ge_var=$ge_repo/.git" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo/sub" --existing ../plan.md 2>"$TEST_ROOT/ge.err")" || ex_rc=$?
+            fi
+            if [[ "$ex_rc" -eq 2 && -z "$ex_out" && "$(wc -l < "$TEST_ROOT/ge.err")" -eq 1 ]] \
+                && grep -q "^sdd-workspace: .*$ge_var.*unset" "$TEST_ROOT/ge.err" \
+                && [[ "$(cd "$ge_repo" && find . -path ./.git -prune -o -print | LC_ALL=C sort)" == "$ge_before" ]]; then
+                pass "git_env_refused ($ge_var, $ge_mode): exit 2, one line naming it, nothing created"
+            else
+                fail "git_env_refused ($ge_var, $ge_mode): exit 2, one line naming it, nothing created"
+                echo "    rc: $ex_rc out: $ex_out err: $(cat "$TEST_ROOT/ge.err")"
+            fi
+        done
+    done
+    # A separate git dir whose work tree sits inside another repository:
+    # nothing is written in the enclosing repository.
+    ge_encl="$TEST_ROOT/ge-encl"
+    git init -q -b main "$ge_encl"
+    mkdir "$ge_encl/work"
+    git init -q --bare "$TEST_ROOT/ge-a.git"
+    printf '# P\n\n## Task 1: P\n\nP.\n' > "$ge_encl/work/plan.md"
+    ex_rc=0
+    ex_out="$(GIT_DIR="$TEST_ROOT/ge-a.git" GIT_WORK_TREE="$ge_encl/work" "$SDD_SCRIPTS/sdd-workspace" -C "$ge_encl/work" plan.md 2>/dev/null)" || ex_rc=$?
+    if [[ "$ex_rc" -eq 2 && -z "$ex_out" && ! -e "$ge_encl/.superpowers" && ! -e "$ge_encl/work/.superpowers" ]]; then
+        pass "separate_git_dir_in_enclosing_repo_refused: nothing written"
+    else
+        fail "separate_git_dir_in_enclosing_repo_refused: nothing written"
+        echo "    rc: $ex_rc out: $ex_out"
+    fi
+
+    # --existing with a drive-letter-shaped path whose every ancestor is
+    # missing claims nothing: exit 1, no output, nothing created.
+    local dl_plan dl_before
+    dl_before="$(cd "$ge_repo" && find . -path ./.git -prune -o -print | LC_ALL=C sort)"
+    for dl_plan in 'Q:/nope/plan.md' 'Q:/plan.md'; do
+        ex_rc=0
+        ex_out="$("$SDD_SCRIPTS/sdd-workspace" -C "$ge_repo" --existing "$dl_plan" 2>&1)" || ex_rc=$?
+        if [[ "$ex_rc" -eq 1 && -z "$ex_out" \
+            && "$(cd "$ge_repo" && find . -path ./.git -prune -o -print | LC_ALL=C sort)" == "$dl_before" ]]; then
+            pass "existing_no_ancestor ($dl_plan): exit 1, no output, nothing created"
+        else
+            fail "existing_no_ancestor ($dl_plan): exit 1, no output, nothing created"
+            echo "    rc: $ex_rc out: $ex_out"
+        fi
+    done
+
+    # -C into a directory that cannot be entered: exit 2, one
+    # sdd-workspace line on stderr, nothing on stdout.
+    if [[ "$(id -u)" -eq 0 ]]; then
+        echo "  [SKIP] unenterable_c_dir_refused: root can enter a mode-000 directory"
+    else
+        mkdir "$TEST_ROOT/locked"
+        chmod 000 "$TEST_ROOT/locked"
+        ex_rc=0
+        ex_out="$("$SDD_SCRIPTS/sdd-workspace" -C "$TEST_ROOT/locked" plan.md 2>"$TEST_ROOT/locked.err")" || ex_rc=$?
+        chmod 755 "$TEST_ROOT/locked"
+        if [[ "$ex_rc" -eq 2 && -z "$ex_out" && "$(wc -l < "$TEST_ROOT/locked.err")" -eq 1 ]] \
+            && grep -q '^sdd-workspace: ' "$TEST_ROOT/locked.err"; then
+            pass "unenterable_c_dir_refused: exit 2 with one sdd-workspace line"
+        else
+            fail "unenterable_c_dir_refused: exit 2 with one sdd-workspace line"
+            echo "    rc: $ex_rc out: $ex_out err: $(cat "$TEST_ROOT/locked.err")"
+        fi
     fi
 
     echo ""

@@ -24,23 +24,11 @@ cleanup() {
     fi
 }
 
-path_id() {
-    # sdd-workspace's id for a directory: basename + first 6 hex chars of the
-    # physical path's md5. A workspace written for it would land under it.
-    local resolved
-    resolved="$(cd "$1" && pwd -P)"
-    printf '%s-%s\n' "$(basename "$resolved")" \
-        "$(printf %s "$resolved" | md5sum | cut -c1-6)"
-}
-
 main() {
     echo "=== Test: executing-plans scripts ==="
 
     TEST_ROOT="$(mktemp -d)"
     trap cleanup EXIT
-    # Workspaces land under the test's own temp dir, never the real /tmp.
-    export SUPERPOWERS_SCRATCH_ROOT="$TEST_ROOT/scratch"
-    export SUPERPOWERS_LEGACY_SCRATCH_ROOT="$TEST_ROOT/legacy"
 
     git init -q -b main "$TEST_ROOT/repo"
     local repo
@@ -65,8 +53,8 @@ PLAN
     local base
     base="$(cd "$repo" && git rev-parse HEAD)"
 
-    # Fork workspace scheme: the SDD workspace lives outside the repo,
-    # under <scratch-root>/<project-id>/sdd/<plan-basename>/, resolved by
+    # The SDD workspace lives in the repo's self-ignoring .superpowers,
+    # under <repo-root>/.superpowers/sdd/<plan-basename>/, resolved by
     # sdd-workspace — the scripts under test share that single source of
     # truth, so resolve it here instead of hardcoding a path.
     local WORKSPACE
@@ -202,7 +190,7 @@ PLAN
 
     # --- stripped execute bits (#2642): bash invocation survives chmod -x ---
     local stripped="$TEST_ROOT/stripped"
-    # The fork's sdd-workspace resolves its base through
+    # sdd-workspace resolves its base through
     # using-superpowers/scripts/scratch-dir, so the stripped tree carries it too.
     mkdir -p "$stripped/executing-plans/scripts" "$stripped/subagent-driven-development/scripts" \
         "$stripped/using-superpowers/scripts"
@@ -220,11 +208,11 @@ PLAN
     ( cd "$noexec_repo" && git add plan.md && git "${git_id[@]}" commit -qm fixture )
     local noexec_base noexec_ws
     noexec_base="$(cd "$noexec_repo" && git rev-parse HEAD)"
-    noexec_ws="$SUPERPOWERS_SCRATCH_ROOT/$(path_id "$noexec_repo")/sdd/plan"
+    noexec_ws="$noexec_repo/.superpowers/sdd/plan"
 
     local noexec_start_out="" noexec_start_rc=0
     noexec_start_out="$(cd "$noexec_repo" && bash "$stripped/executing-plans/scripts/task-start" plan.md 1 2>&1)" || noexec_start_rc=$?
-    if [[ "$noexec_start_rc" -eq 0 && -s "$noexec_ws/task-1-brief.md" && ! -e "$noexec_repo/.superpowers" && "$noexec_start_out" == *"base: $noexec_base"* ]]; then
+    if [[ "$noexec_start_rc" -eq 0 && -s "$noexec_ws/task-1-brief.md" && -z "$(cd "$noexec_repo" && git status --porcelain -uall)" && "$noexec_start_out" == *"base: $noexec_base"* ]]; then
         pass "bash task-start succeeds when all scripts have execute bits stripped"
     else
         fail "bash task-start succeeds when all scripts have execute bits stripped (rc=$noexec_start_rc)"
@@ -261,7 +249,7 @@ PLAN
     del_head="$(cd "$del_repo" && git rev-parse HEAD)"
     ( cd "$del_repo" && "$EP_SCRIPTS/task-done" docs/plans/gone.md 1 "$del_base" -- echo gone-ok >/dev/null 2>&1 ) || del_rc=$?
     local del_ledger
-    del_ledger="$SUPERPOWERS_SCRATCH_ROOT/$(path_id "$del_repo")/sdd/gone/progress.md"
+    del_ledger="$del_repo/.superpowers/sdd/gone/progress.md"
     local del_expected="Task 1: complete (commits ${del_base:0:7}..${del_head:0:7}, tests: echo gone-ok → exit 0 — gone-ok (log: task-1-tests.log))"
     if [[ "$del_rc" -eq 0 && -f "$del_ledger" ]] && grep -qF "$del_expected" "$del_ledger"; then
         pass "task-done succeeds after plan is deleted when task-start cached brief (#2630)"
@@ -304,10 +292,7 @@ PLAN
             echo "    got: $out"
         fi
     done
-    # Neither in the directory (upstream's layout) nor under /tmp (the fork's).
-    if [[ ! -e "$TEST_ROOT/unborn/.superpowers" && ! -e "$TEST_ROOT/no-repo/.superpowers" \
-        && ! -e "$SUPERPOWERS_SCRATCH_ROOT/$(path_id "$TEST_ROOT/unborn")" \
-        && ! -e "$SUPERPOWERS_SCRATCH_ROOT/$(path_id "$TEST_ROOT/no-repo")" ]]; then
+    if [[ ! -e "$TEST_ROOT/unborn/.superpowers" && ! -e "$TEST_ROOT/no-repo/.superpowers" ]]; then
         pass "nothing is written without a usable repository"
     else
         fail "nothing is written without a usable repository"
@@ -338,8 +323,7 @@ PLAN
         echo "    exit: $rc"
         echo "    got: $out"
     fi
-    if [[ "$(find "$WORKSPACE" | sort; cat "$WORKSPACE/progress.md")" == "$before" && ! -e "$TEST_ROOT/no-repo/.superpowers" \
-        && ! -e "$SUPERPOWERS_SCRATCH_ROOT/$(path_id "$TEST_ROOT/no-repo")" ]]; then
+    if [[ "$(find "$WORKSPACE" | sort; cat "$WORKSPACE/progress.md")" == "$before" && ! -e "$TEST_ROOT/no-repo/.superpowers" ]]; then
         pass "outside any repository, task-start and task-done write nothing to the plan's repository"
     else
         fail "outside any repository, task-start and task-done write nothing to the plan's repository"

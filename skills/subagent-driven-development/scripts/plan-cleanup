@@ -1,0 +1,454 @@
+#!/usr/bin/env bash
+# Delete one finished plan's skill artifacts, and only what is proven to be
+# that plan's: the plan file, the spec its header names, and the SDD
+# workspaces claimed for it in any checkout of this repository. Every other
+# artifact is listed as an orphan and never touched.
+#
+# Phase 1 verifies every candidate and builds the deletion list. If any
+# check fails, a git command error included, it exits 2 with a one-line
+# stderr reason, prints no delete lines, and deletes nothing. Phase 2
+# prints the list ("delete: <path>"); with --yes it deletes exactly those
+# paths and prints "deleted: <path>" for each. Last come "orphan: <path>"
+# lines. A deletion that fails in phase 2 stops the run with exit 1; the
+# paths already deleted were printed.#
+# Checkouts are the existing paths in `git worktree list` that git resolves
+# to themselves as the top level of this repository (same common directory).
+# Any other existing entry (prunable, a broken .git, another repository) is
+# skipped: never a source of deletion candidates or orphans, but its
+# .superpowers/plans still count when deciding whether a spec is shared.
+# The entries come from one `git worktree list -z` run that exits 0. When
+# it does not (git before 2.36 has no -z), the newline format is parsed
+# strictly, and a failing run or output it cannot parse unambiguously (a
+# path with a newline or in quotes, records that do not match the
+# registered worktrees) is exit 2. A symlinked .superpowers,
+# .superpowers/sdd, or claimed workspace in any checkout is exit 2: the
+# workspace lookup refuses it. Any other symlinked .superpowers subdirectory
+# is never a source of deletions or orphans: a plan in it is exit 2, a spec
+# in it is skipped. All comparisons use physical paths, so a relative,
+# `..`, or symlinked spelling of the plan names the same files in the dry
+# run and with --yes. A plan, spec, or workspace path containing a newline
+# is refused (exit 2).
+#
+# - Plan: a regular, non-symlink file directly inside some checkout's
+#   .superpowers/plans (itself not a symlink), and untracked. Else exit 2.
+# - Spec: the first `**Spec:**` line's first backtick-quoted token, else its
+#   first whitespace token; relative paths resolve against the plan's
+#   checkout root. A candidate is a regular, non-symlink file directly
+#   inside some checkout's .superpowers/specs (not a symlink); a tracked
+#   candidate is exit 2. It is deleted unless another plan (hidden ones
+#   included) in any checkout's or skipped entry's .superpowers/plans names
+#   the same physical file, symlink aliases followed, or one of those plans
+#   directories cannot be listed. Otherwise it is skipped (and listed as an
+#   orphan if it sits in specs/).
+# - Workspaces: per checkout, `sdd-workspace --existing` finds the claimed
+#   one (exit 1: none there). Its physical parent must be that checkout's
+#   .superpowers/sdd, neither may be a symlink, and git must track nothing
+#   in it. Any other sdd-workspace exit is a failed check.
+# - Orphans: entries directly inside each checkout's
+#   .superpowers/{plans,specs,sdd,brainstorm,reviews} that are not being
+#   deleted, except brainstorm/.last-port and brainstorm/.last-token.
+#   Nothing else under .superpowers is listed or touched.
+#
+# Deletion is `rm -f --` for files and `rm -rf --` for workspace directories,
+# on verified non-empty absolute paths only, never a glob.
+#
+# -C DIR runs as if started in DIR, as in sdd-workspace; a DIR that is
+# missing or cannot be entered is exit 2. The repository is always the one
+# that directory is in: an exported GIT_DIR or GIT_WORK_TREE (which hooks
+# set) is exit 2, and git's other repository variables (GIT_INDEX_FILE and
+# the rest) are cleared first.
+#
+# Usage: plan-cleanup [-C DIR] [--yes] PLAN_FILE
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+nl=$'\n'
+
+die() {
+  echo "plan-cleanup: $1" >&2
+  exit 2
+}
+
+# Git hooks and `git -c` export repository variables (GIT_DIR,
+# GIT_INDEX_FILE, ...) that make git answer about their repository instead
+# of the directory each check names: every worktree entry would prove to be
+# a checkout, and one index would decide what is tracked in all of them.
+# GIT_DIR and GIT_WORK_TREE are refused, since cleared, discovery could pick
+# an enclosing repository; every other variable git itself lists as
+# repository-local is cleared.
+for v in GIT_DIR GIT_WORK_TREE; do
+  [ -z "${!v:-}" ] || die "$v is set (unset it and rerun from the work tree)"
+done
+git_env=$(git rev-parse --local-env-vars 2>/dev/null) \
+  || die "cannot list git's repository environment variables"
+# shellcheck disable=SC2086 # one variable name per line
+unset $git_env
+
+usage="usage: plan-cleanup [-C DIR] [--yes] PLAN_FILE"
+yes=false
+if [ "${1:-}" = "-C" ]; then
+  [ -d "${2:-}" ] || die "bad -C directory: ${2:-}"
+  CDPATH='' cd -- "$2" 2>/dev/null || die "cannot enter -C directory: $2"
+  shift 2
+fi
+if [ "${1:-}" = "--yes" ]; then
+  yes=true
+  shift
+fi
+[ $# -eq 1 ] || die "$usage"
+case "$1" in
+  -*) die "$usage" ;;
+esac
+plan_arg=$1
+
+# phys_file PATH: print the physical spelling of PATH's directory joined with
+# PATH's last component (which is not itself resolved, so a symlinked file
+# stays visible as one). Fails (1) when the directory does not exist, and
+# (3) when PATH or its physical spelling contains a newline: command
+# substitution strips trailing newlines, so `p.md<LF>` would silently turn
+# into a sibling `p.md`.
+phys_file() {
+  local p=$1 d b
+  case "$p" in
+    *"$nl"*) return 3 ;;
+    */) return 1 ;;
+  esac
+  d=$(dirname -- "$p")
+  b=$(basename -- "$p")
+  case "$b" in
+    ""|.|..) return 1 ;;
+  esac
+  case "$d" in
+    /*) ;;
+    *) d="./$d" ;;
+  esac
+  # The trailing x keeps $() from stripping newlines that end the path.
+  d=$(CDPATH='' cd -- "$d" 2>/dev/null && pwd -P && printf x) || return 1
+  d=${d%"$nl"x}
+  case "$d" in
+    *"$nl"*) return 3 ;;
+  esac
+  [ "$d" = "/" ] && d=""
+  printf '%s/%s\n' "$d" "$b"
+}
+
+# untracked CHECKOUT PATH: true when git tracks nothing at or under PATH.
+# A git error is a failed check, not "untracked".
+untracked() {
+  local out
+  out=$(git --literal-pathspecs -C "$1" ls-files -- "$2") \
+    || die "git ls-files failed in $1"
+  [ -z "$out" ]
+}
+
+# --- Checkouts ----------------------------------------------------------------
+git rev-parse --show-toplevel >/dev/null 2>&1 || die "not inside a git work tree"
+
+# git_dir_of DIR ARG: print the physical directory `git -C DIR rev-parse ARG`
+# names, then "x", which the caller strips, so a trailing newline survives $().
+git_dir_of() {
+  local p
+  p=$(git -C "$1" rev-parse "$2" 2>/dev/null && printf x) || return 1
+  p=${p%"$nl"x}
+  case "$p" in
+    /*|[A-Za-z]:/*) ;;
+    *) p="$1/$p" ;;
+  esac
+  CDPATH='' cd -- "$p" 2>/dev/null && pwd -P && printf x
+}
+common=$(git_dir_of . --git-common-dir) || die "cannot resolve the git common directory"
+common=${common%"$nl"x}
+
+checkouts=()  # physical roots of this repository's checkouts, deduplicated
+sp_ok=()      # "true" when that checkout's .superpowers is a real directory
+skipped=()    # existing entries that are not a checkout of this repository
+add_checkout() {
+  local phys top com c
+  [ -d "$1" ] || return 0
+  # A checkout of this repository: git resolves the directory to itself as
+  # the top level, and to this repository's common directory.
+  if phys=$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P && printf x) \
+    && top=$(git_dir_of "$1" --show-toplevel) \
+    && com=$(git_dir_of "$1" --git-common-dir) \
+    && [ "${top%"$nl"x}" = "${phys%"$nl"x}" ] && [ "${com%"$nl"x}" = "$common" ]; then
+    phys=${phys%"$nl"x}
+  else
+    skipped+=("$1")
+    return 0
+  fi
+  for c in "${checkouts[@]+"${checkouts[@]}"}"; do
+    [ "$c" = "$phys" ] && return 0
+  done
+  checkouts+=("$phys")
+  if [ -d "$phys/.superpowers" ] && [ ! -L "$phys/.superpowers" ]; then
+    sp_ok+=(true)
+  else
+    sp_ok+=(false)
+  fi
+}
+# parse_newline_listing TEXT: append to entries the non-bare paths in TEXT,
+# the newline `git worktree list --porcelain` output of git before 2.36,
+# which prints paths raw, so a path holding a newline can forge lines. Fail
+# unless every line fits git's record grammar in git's order, every path is
+# absolute (a quoted one is not), and the complete records (a truncated
+# last one does not count) number exactly the main worktree plus the linked
+# ones registered in the common directory.
+parse_newline_listing() {
+  local line state=next path="" records=0 linked=0 d
+  local found=()
+  while IFS= read -r line; do
+    case "$state:$line" in
+      "next:worktree /"* | "next:worktree "[A-Za-z]:/*)
+        path=${line#worktree }
+        state=wt
+        ;;
+      wt:bare) path="" state=bare ;;
+      "wt:HEAD "?*) state="head" ;;
+      "head:branch "?* | head:detached) state=ref ;;
+      head:locked | "head:locked "* | ref:locked | "ref:locked "*) state=lock ;;
+      head:prunable | "head:prunable "* | ref:prunable | "ref:prunable "* \
+        | lock:prunable | "lock:prunable "*) state=prune ;;
+      bare: | head: | ref: | lock: | prune:)
+        records=$((records + 1))
+        [ -z "$path" ] || found+=("$path")
+        path="" state=next
+        ;;
+      *) return 1 ;;
+    esac
+  done < <(printf '%s' "$1")
+  for d in "$common/worktrees"/* "$common/worktrees"/.*; do
+    case "${d##*/}" in
+      . | ..) continue ;;
+    esac
+    # git lists an entry only when its gitdir file reads non-empty.
+    if [ -f "$d/gitdir" ] && [ -r "$d/gitdir" ] && [ -s "$d/gitdir" ]; then
+      linked=$((linked + 1))
+    fi
+  done
+  [ "$records" -eq $((linked + 1)) ] || return 1
+  entries+=("${found[@]+"${found[@]}"}")
+}
+
+entries=()  # the non-bare paths `git worktree list` names
+# One run of `git worktree list -z`, read with its exit status appended as a
+# last field: NULs cannot sit in a shell variable, and a process
+# substitution's status is otherwise lost, so a run that failed or was cut
+# short would silently drop worktrees. Only a run that exited 0 is used.
+z_status="" path=""
+while IFS= read -r -d '' line; do
+  case "$line" in
+    "worktree "*) path=${line#worktree } ;;
+    bare) path="" ;;
+    "")
+      [ -z "$path" ] || entries+=("$path")
+      path=""
+      ;;
+    "status "*) z_status=${line#status } ;;
+  esac
+done < <(set +e; git worktree list --porcelain -z 2>/dev/null; printf 'status %s\0' "$?")
+if [ "$z_status" = 0 ]; then
+  [ -z "$path" ] || entries+=("$path")
+else
+  # git before 2.36 has no -z; a failed -z run is retried the same way.
+  entries=()
+  listing=$(git worktree list --porcelain && printf x) || die "git worktree list failed"
+  parse_newline_listing "${listing%x}" \
+    || die "cannot parse \`git worktree list --porcelain\` output unambiguously"
+fi
+for e in "${entries[@]+"${entries[@]}"}"; do
+  add_checkout "$e"
+done
+[ ${#checkouts[@]} -gt 0 ] || die "no checkouts found"
+
+# checkout_of_subdir DIR SUB: print the index of the checkout whose real
+# .superpowers/SUB (not a symlink) is DIR; fail when none is.
+checkout_of_subdir() {
+  local i co
+  for i in "${!checkouts[@]}"; do
+    co=${checkouts[$i]}
+    if [ "${sp_ok[$i]}" = true ] && [ "$1" = "$co/.superpowers/$2" ] \
+      && [ -d "$co/.superpowers/$2" ] && [ ! -L "$co/.superpowers/$2" ]; then
+      printf '%s\n' "$i"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# --- Phase 1: verify ----------------------------------------------------------
+# The plan.
+plan_rc=0
+plan_abs=$(phys_file "$plan_arg") || plan_rc=$?
+[ "$plan_rc" -ne 3 ] || die "refusing a plan path that contains a newline"
+[ "$plan_rc" -eq 0 ] || die "no such plan file: $plan_arg"
+[ ! -L "$plan_abs" ] || die "$plan_abs is a symlink"
+[ -f "$plan_abs" ] || die "no such plan file: $plan_abs"
+plan_co_i=$(checkout_of_subdir "$(dirname -- "$plan_abs")" plans) \
+  || die "$plan_abs is not directly inside a checkout's .superpowers/plans"
+plan_co=${checkouts[$plan_co_i]}
+untracked "$plan_co" "$plan_abs" || die "$plan_abs is tracked by git"
+
+to_delete=("$plan_abs")
+is_dir=(false)
+
+# spec_of PLAN CHECKOUT: print the physical path PLAN's Spec line names,
+# relative paths resolving against CHECKOUT. Fails when there is no Spec
+# line, or the named file's directory does not exist.
+spec_of() {
+  local line rest tok
+  line=$(grep -m1 -E '^\*\*Spec:\*\*' -- "$1") || return 1
+  line=${line%$'\r'}
+  rest=${line#\*\*Spec:\*\*}
+  case "$rest" in
+    *\`*\`*)
+      tok=${rest#*\`}
+      tok=${tok%%\`*}
+      ;;
+    *)
+      read -r tok _ <<< "$rest" || true
+      ;;
+  esac
+  [ -n "$tok" ] || return 1
+  case "$tok" in
+    /*) ;;
+    *) tok="$2/$tok" ;;
+  esac
+  phys_file "$tok"
+}
+
+# phys_target PATH: phys_file, with a symlinked last component followed to
+# the file it names, so a symlink alias and its target compare equal.
+phys_target() {
+  local x t n=0
+  x=$(phys_file "$1") || return 1
+  while [ -L "$x" ]; do
+    n=$((n + 1))
+    [ "$n" -le 40 ] || return 1
+    t=$(readlink -- "$x") || return 1
+    case "$t" in
+      /*) ;;
+      *) t="$(dirname -- "$x")/$t" ;;
+    esac
+    x=$(phys_file "$t") || return 1
+  done
+  printf '%s\n' "$x"
+}
+
+# spec_shared SPEC: true when another plan (hidden ones included) in any
+# checkout's or skipped worktree entry's .superpowers/plans names SPEC's
+# physical file, directly or through a symlink alias. Anything unresolvable
+# counts as sharing.
+spec_shared() {
+  local co d other other_abs other_spec rc
+  for co in "${checkouts[@]}" "${skipped[@]+"${skipped[@]}"}"; do
+    # A directory on the way to a plans directory that cannot be listed
+    # might hide a plan naming the spec: keep it.
+    for d in "$co" "$co/.superpowers" "$co/.superpowers/plans"; do
+      if [ -d "$d" ] && { [ ! -r "$d" ] || [ ! -x "$d" ]; }; then
+        return 0
+      fi
+    done
+    [ -d "$co/.superpowers/plans" ] || continue
+    for other in "$co/.superpowers/plans"/*.md "$co/.superpowers/plans"/.*.md; do
+      [ -e "$other" ] || [ -L "$other" ] || continue
+      other_abs=$(phys_file "$other") || return 0
+      [ "$other_abs" != "$plan_abs" ] || continue
+      # An unreadable plan might name the spec: keep it.
+      [ -r "$other" ] || return 0
+      rc=0
+      other_spec=$(spec_of "$other" "$co") || rc=$?
+      [ "$rc" -ne 3 ] || return 0
+      [ "$rc" -eq 0 ] || continue
+      other_spec=$(phys_target "$other_spec") || return 0
+      [ "$other_spec" != "$1" ] || return 0
+    done
+  done
+  return 1
+}
+# The spec: a candidate when it is a regular, non-symlink file directly in
+# some checkout's .superpowers/specs. A tracked candidate refuses (exit 2);
+# a shared one is kept. Any other spec is skipped, not an error.
+spec_rc=0
+spec_abs=$(spec_of "$plan_abs" "$plan_co") || spec_rc=$?
+[ "$spec_rc" -ne 3 ] || die "refusing a spec path that contains a newline"
+if [ "$spec_rc" -eq 0 ] && [ -f "$spec_abs" ] && [ ! -L "$spec_abs" ] \
+  && spec_co_i=$(checkout_of_subdir "$(dirname -- "$spec_abs")" specs); then
+  untracked "${checkouts[$spec_co_i]}" "$spec_abs" || die "$spec_abs is tracked by git"
+  if ! spec_shared "$spec_abs"; then
+    to_delete+=("$spec_abs")
+    is_dir+=(false)
+  fi
+fi
+
+# The workspaces, one lookup per checkout.
+for i in "${!checkouts[@]}"; do
+  co=${checkouts[$i]}
+  ws_rc=0
+  # The trailing x keeps $() from stripping newlines that end the path.
+  ws=$("${BASH:-bash}" "$here/sdd-workspace" -C "$co" --existing "$plan_abs" && printf x) \
+    || ws_rc=$?
+  [ "$ws_rc" -ne 1 ] || continue
+  [ "$ws_rc" -eq 0 ] || die "sdd-workspace --existing failed (exit $ws_rc) in $co"
+  ws=${ws%"$nl"x}
+  [ -n "$ws" ] || die "sdd-workspace printed no workspace in $co"
+  ws_rc=0
+  ws_abs=$(phys_file "$ws") || ws_rc=$?
+  [ "$ws_rc" -ne 3 ] || die "refusing a workspace path that contains a newline"
+  [ "$ws_rc" -eq 0 ] || die "cannot resolve workspace $ws"
+  [ "$(dirname -- "$ws_abs")" = "$co/.superpowers/sdd" ] && [ "${sp_ok[$i]}" = true ] \
+    && [ ! -L "$co/.superpowers/sdd" ] \
+    || die "$ws is not directly inside $co/.superpowers/sdd"
+  [ ! -L "$ws_abs" ] || die "$ws_abs is a symlink"
+  [ -d "$ws_abs" ] || die "$ws_abs is not a directory"
+  untracked "$co" "$ws_abs" || die "$ws_abs has files tracked by git"
+  to_delete+=("$ws_abs")
+  is_dir+=(true)
+done
+
+# --- Phase 2: print, and delete with --yes ------------------------------------
+# Last look before anything is printed or deleted: each path is absolute,
+# still spelled physically (no directory on it became a symlink), and is
+# not itself a symlink.
+for i in "${!to_delete[@]}"; do
+  p=${to_delete[$i]}
+  case "$p" in
+    /?*) ;;
+    *) die "refusing a non-absolute path: $p" ;;
+  esac
+  [ "$(phys_file "$p")" = "$p" ] && [ ! -L "$p" ] \
+    || die "$p changed during verification"
+done
+for i in "${!to_delete[@]}"; do
+  p=${to_delete[$i]}
+  if ! $yes; then
+    printf 'delete: %s\n' "$p"
+    continue
+  fi
+  if [ "${is_dir[$i]}" = true ]; then
+    rm -rf -- "$p" || { echo "plan-cleanup: failed to delete $p" >&2; exit 1; }
+  else
+    rm -f -- "$p" || { echo "plan-cleanup: failed to delete $p" >&2; exit 1; }
+  fi
+  printf 'deleted: %s\n' "$p"
+done
+
+# --- Orphans ------------------------------------------------------------------
+shopt -s nullglob dotglob
+for i in "${!checkouts[@]}"; do
+  [ "${sp_ok[$i]}" = true ] || continue
+  co=${checkouts[$i]}
+  for sub in plans specs sdd brainstorm reviews; do
+    d="$co/.superpowers/$sub"
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    for e in "$d"/*; do
+      case "$sub/${e##*/}" in
+        brainstorm/.last-port|brainstorm/.last-token) continue ;;
+      esac
+      listed=false
+      for p in "${to_delete[@]}"; do
+        [ "$p" != "$e" ] || listed=true
+      done
+      $listed || printf 'orphan: %s\n' "$e"
+    done
+  done
+done

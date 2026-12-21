@@ -115,12 +115,14 @@ a ledger file, not only in todos.
 
 - Each plan owns a workspace: at skill start, run this skill's
   `bash scripts/sdd-workspace PLAN_FILE` by its absolute path, from the
-  working tree you're executing in — it prints the plan's scratch
-  directory (under `/tmp/superpowers-<uid>/<project-id>/sdd/`), home to
-  every artifact for THIS plan: ledger, briefs, reports, review packages.
-  Another plan's directory is never yours to read or write.
-- Workspace artifacts are machine-internal: they exist for this run's
-  subagents, and nobody reads them after the run. Never post them anywhere.
+  working tree you're executing in. It prints
+  `<repo-root>/.superpowers/sdd/<plan-basename>/`, home to every artifact
+  for THIS plan: ledger, briefs, reports, review packages.
+  - Another plan's directory is never yours to read or write.
+  - Artifacts are machine-internal: never commit them, never post them
+    anywhere. Finishing deletes the workspace with the plan.
+  - `git clean -fdx` destroys it: recover completed tasks from `git log`;
+    rulings and minors are lost.
 - Check for this plan's ledger at `<workspace>/progress.md`. If one exists,
   read [references/resuming.md](references/resuming.md) before anything
   else: it says whose ledger it is and where to resume.
@@ -202,35 +204,32 @@ and fix-round diffs need it.
   `bash scripts/task-brief PLAN_FILE N` by its absolute path, from the
   working tree you're executing in — it writes the plan header (whose
   Global Constraints bind every task) and the task's full text to a
-  uniquely named file and prints the path. Compose the dispatch so the
-  brief stays the single source of
-  requirements. Your dispatch should contain: (1) one line on where this
-  task fits in the project; (2) the brief path, introduced as "read this
-  first — it is your requirements, with the exact values to use verbatim";
-  (3) interfaces and decisions from earlier tasks that the brief cannot
-  know; (4) your resolution of any ambiguity you noticed in the brief;
-  (5) the report-file path and report contract. Exact values (numbers,
-  magic strings, signatures, test cases) appear only in the brief. Never
-  make a subagent read the whole plan file.
+  uniquely named file and prints the path. Your dispatch contains: (1)
+  one line on where this task fits in the project; (2) the brief path,
+  introduced as "read this first — it is your requirements, with the
+  exact values to use verbatim"; (3) interfaces and decisions from
+  earlier tasks that the brief cannot know; (4) your resolution of any
+  ambiguity you noticed in the brief; (5) the report-file path and report
+  contract. Exact values (numbers, magic strings, signatures, test cases)
+  appear only in the brief. Never make a subagent read the whole plan
+  file.
 - **Report file:** name the implementer's report file after the brief
   (brief `…/task-N-brief.md` → report `…/task-N-report.md`) and put it in
   the dispatch prompt. The implementer writes the full report there and
   returns only status, commits, a one-line test summary, and concerns.
 - A hand-composed dispatch carries the template's return contract verbatim
   — under 15 lines back, detail in the report file. Dispatches
-  without it got full dumps back, resident in context for the rest of
-  the run.
+  without it got full dumps back.
 - A dispatch prompt describes one task, not the session's history. Do not
   paste accumulated prior-task summaries ("state after Tasks 1-3") into
-  later dispatches — a real session's dispatch hit 42k chars of which 99%
-  was pasted history. A fresh subagent needs its task, the interfaces it
+  later dispatches — a real dispatch hit 42k chars, 99% pasted
+  history. A fresh subagent needs its task, the interfaces it
   touches, and the global constraints. Nothing else.
 - The dispatch carries the no-subagents contract (it is in the
   implementer template): the implementer never dispatches subagents —
   not helpers, and never a reviewer. Review arrives from you, after the
-  report. In real sessions, every reviewer a worker spawned duplicated
-  the task review the controller dispatched anyway — a full extra
-  review seat per task.
+  report. Every reviewer a worker spawned duplicated the
+  task review the controller dispatched anyway.
 - If an earlier task parked a finding in the area this task touches, carry
   a pointer to that ledger entry in the dispatch.
 - Record the implementer's agent identity from the dispatch result —
@@ -243,7 +242,7 @@ Template: [implementer-prompt.md](implementer-prompt.md)
 
 Implementer subagents report one of four statuses. Handle each appropriately:
 
-**DONE:** Generate the review package (`bash scripts/review-package PLAN_FILE BASE HEAD` by its absolute path, from the working tree you're executing in — it prints the unique file path it wrote; BASE is the commit you recorded before dispatching the implementer — never `HEAD~1`, which silently drops all but the last commit of a multi-commit task), then dispatch the task reviewer with the printed path.
+**DONE:** Generate the review package (`bash scripts/review-package PLAN_FILE BASE HEAD` by its absolute path, from the working tree you're executing in — it prints the unique file path it wrote; BASE is the commit you recorded before dispatching the implementer — never `HEAD~1`), then dispatch the task reviewer with the printed path.
 
 **Any other status** (DONE_WITH_CONCERNS, NEEDS_CONTEXT, BLOCKED): read
 [references/handling-reports.md](references/handling-reports.md) and follow
@@ -262,15 +261,14 @@ required. Implementer self-review never replaces the task review; both are
 needed.
 
 - Hand the reviewer its diff as a file: run this skill's
-  `bash scripts/review-package PLAN_FILE BASE HEAD` by its absolute path, from
-  the working tree you're executing in, and pass the reviewer the file path
-  it prints (or, without bash: `git log`, `git diff --stat`,
-  and `git diff -U10` for the range, redirected to one uniquely named
-  file). The output never enters your own context, and the reviewer sees
-  the commit list, stat summary, and full diff with context in one Read
-  call. Use the BASE you recorded before dispatching the implementer —
-  never `HEAD~1`, which silently truncates multi-commit tasks. Never
-  dispatch a task reviewer without a diff file.
+  `bash scripts/review-package PLAN_FILE BASE HEAD` by its absolute path,
+  from the working tree you're executing in, and pass the reviewer the
+  file path it prints (or, without bash: `git log`, `git diff --stat`, and
+  `git diff -U10` for the range, redirected to one uniquely named file).
+  The output never enters your own context. Use the BASE you recorded
+  before dispatching the implementer — never `HEAD~1`, which silently
+  truncates multi-commit tasks. Never dispatch a task reviewer without a
+  diff file.
 - **Reviewer inputs:** the task reviewer gets three paths — the same brief
   file, the report file, and the review package — plus the global
   constraints that bind the task.

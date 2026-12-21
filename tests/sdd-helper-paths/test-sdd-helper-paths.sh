@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails when any file under skills/ tells the agent to run an SDD or
 # executing-plans helper (sdd-workspace, task-brief, review-package,
-# task-start, task-done, scratch-dir) by a skill-relative `scripts/...` path
+# task-start, task-done, scratch-dir, plan-cleanup) by a skill-relative `scripts/...` path
 # without saying to run it by its absolute path from the working tree.
 #
 # The helpers act on the git working tree of the current directory, like
@@ -20,7 +20,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # A backticked invocation whose path is relative: optional "bash ", then an
 # optional ../<skill>/ prefix, then scripts/<helper>. Absolute paths ($S/...,
 # /...) don't match.
-invocation='`(bash )?(\.\./[a-z-]+/)?scripts/(sdd-workspace|task-brief|review-package|task-start|task-done|scratch-dir)'
+invocation='`(bash )?(\.\./[a-z-]+/)?scripts/(sdd-workspace|task-brief|review-package|task-start|task-done|scratch-dir|plan-cleanup)'
 phrase='by its absolute path'
 
 failed=0
